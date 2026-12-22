@@ -1,0 +1,111 @@
+name: Release by Commit
+
+on:
+  push:
+    branches: [main, master]
+    # Uncomment to skip creating a release on docs-only commits:
+    # paths-ignore:
+    #   - "**.md"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+    name: Build (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            target: windows-x86_64
+          - os: ubuntu-latest
+            target: linux-x86_64
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Rust cache
+        uses: Swatinem/rust-cache@v2
+
+      - name: Run tests
+        run: cargo test --release --locked
+
+      - name: Build vrsminer
+        run: cargo build --release --locked --bin vrsminer
+
+      - name: Package (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          Copy-Item target\release\vrsminer.exe dist\vrsminer-${{ matrix.target }}.exe
+          Compress-Archive -Path target\release\vrsminer.exe -DestinationPath dist\vrsminer-${{ matrix.target }}.zip
+
+      - name: Package (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          mkdir -p dist
+          strip target/release/vrsminer || true
+          tar -C target/release -czf dist/vrsminer-${{ matrix.target }}.tar.gz vrsminer
+
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v7
+        with:
+          name: dist-${{ matrix.target }}
+          path: dist/*
+
+  release:
+    name: Publish Commit Release
+    needs: build
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - name: Set commit metadata
+        id: meta
+        run: |
+          short_sha="${GITHUB_SHA::7}"
+          subject="$(git log -1 --pretty=%s)"
+          echo "short_sha=$short_sha" >> "$GITHUB_OUTPUT"
+          {
+            echo "subject<<EOF"
+            echo "$subject"
+            echo "EOF"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Download artifacts
+        uses: actions/download-artifact@v8
+        with:
+          pattern: dist-*
+          path: dist
+          merge-multiple: true
+
+      - name: Generate checksums
+        working-directory: dist
+        run: sha256sum * > SHA256SUMS.txt
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v3
+        with:
+          tag_name: ${{ steps.meta.outputs.short_sha }}
+          target_commitish: ${{ github.sha }}
+          name: ${{ steps.meta.outputs.short_sha }}
+          body: |
+            Automated build for commit `${{ github.sha }}`:
+            > ${{ steps.meta.outputs.subject }}
+          generate_release_notes: true
+          fail_on_unmatched_files: true
+          files: |
+            dist/*
