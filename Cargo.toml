@@ -1,0 +1,25 @@
+[package]
+name = "verushash"
+version = "0.1.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+description = "Standalone Rust port of VerusHash 2.2 and 2.3 with CPU/Vulkan Stratum miner"
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = "symbols"
+
+[dependencies]
+# Loads vulkan-1.dll / libvulkan.so at run time: no SDK needed to build.
+ash = { version = "0.38", default-features = false, features = ["loaded", "std"], optional = true }
+
+[features]
+default = ["gpu"]
+gpu = ["dep:ash"]
+
+[[example]]
+name = "gpu_test"
+required-features = ["gpu"]

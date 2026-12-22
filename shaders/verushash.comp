@@ -1,0 +1,556 @@
+// VerusHash 2.2 / 2.3 mining kernel (v4: lean 2-arm, 32-bit ptag, scalar clmul16, low VGPR/SGPR).
+//
+// Rebuild verushash.spv after editing:
+//   glslangValidator -V --target-env vulkan1.1 verushash.comp -o verushash.spv
+#version 450
+
+layout(local_size_x = 512, local_size_x_id = 2) in;
+layout(constant_id = 0) const bool V23 = true;
+layout(constant_id = 1) const int CLMUL_MODE = 0;
+layout(constant_id = 3) const bool CACHE_SQUARES = true;
+layout(constant_id = 4) const bool FAST_REM = true;
+layout(constant_id = 5) const bool USE_SKEY = true;
+
+const uint KEY_BLOCKS = 552u;
+const uint PATCH_SLOTS = 128u;
+const uint PATCH_MASK = PATCH_SLOTS - 1u;
+const uint MAX_FOUND = 256u;
+
+layout(std430, binding = 0) readonly buffer Tables { uint te[1024]; };
+layout(std430, binding = 1) readonly buffer JobKey { uvec4 jkey[]; };
+layout(std430, binding = 2) buffer PatchTag { uint ptag[]; };   // 128 uints/lane (512 B/lane)
+layout(std430, binding = 3) buffer PatchVal { uvec4 pval[]; };  // 128 uvec4s/lane (2048 B/lane)
+layout(std430, binding = 4) buffer Results {
+    uint count;
+    uint pad0, pad1, pad2;
+    uvec2 found[MAX_FOUND];
+    uvec2 dbg[];
+};
+
+layout(push_constant) uniform Push {
+    uvec4 mid0;        // 0..16
+    uvec4 mid1;        // 16..32
+    uvec4 prefix;      // 32..48
+    uvec2 nonce_base;  // 48..56
+    uvec2 target;      // 56..64
+    uint verify;       // 64..68
+    uint gen;          // 68..72 (1 .. 0x7fffff)
+    uint iters;        // 72..76
+} pc;
+
+shared uint T[1024];
+shared uvec4 SKEY[KEY_BLOCKS];
+shared uvec4 s_sq1;
+shared uvec4 s_sq3;
+shared uint s_dm[2048];
+
+uint dm_mask(uint idx) {
+    uint h = idx * 40503u;
+    return (1u << (idx & 31u)) | (1u << ((h >> 12) & 31u)) | (1u << ((h >> 18) & 31u));
+}
+void dm_set(uint idx, inout uint dm0, inout uint dm1, inout uint dm2, inout uint dm3) {
+    if (gl_WorkGroupSize.x <= 256u) {
+        s_dm[((idx >> 5) & 7u) * 256u + gl_LocalInvocationIndex] |= dm_mask(idx);
+    }
+}
+
+bool dm_test(uint idx, uint dm0, uint dm1, uint dm2, uint dm3) {
+    if (idx >= 512u) return false;
+    if (gl_WorkGroupSize.x <= 256u) {
+        uint m = dm_mask(idx);
+        return (s_dm[((idx >> 5) & 7u) * 256u + gl_LocalInvocationIndex] & m) == m;
+    }
+    return true;
+}
+
+uvec4 key_load(uint idx, uint pb, uint gen_hi,
+               uint dm0, uint dm1, uint dm2, uint dm3) {
+    if (dm_test(idx, dm0, dm1, dm2, dm3)) {
+        uint h = idx & PATCH_MASK;
+        uint want = gen_hi | idx;
+        for (uint p = 0u; p < PATCH_SLOTS; p++) {
+            uint cur = ptag[pb + h];
+            if (cur == want) return pval[pb + h];
+            if ((cur & 0xfffffe00u) != gen_hi) break;
+            h = (h + 1u) & PATCH_MASK;
+        }
+    }
+    return USE_SKEY ? SKEY[idx] : jkey[idx];
+}
+
+uint key_store_ret(uint idx, uvec4 val, uint pb, uint gen_hi,
+                   inout uint dm0, inout uint dm1, inout uint dm2, inout uint dm3) {
+    uint h = idx & PATCH_MASK;
+    uint want = gen_hi | idx;
+    uint written = h;
+    for (uint p = 0u; p < PATCH_SLOTS; p++) {
+        uint cur = ptag[pb + h];
+        if (cur == want || (cur & 0xfffffe00u) != gen_hi) {
+            ptag[pb + h] = want;
+            pval[pb + h] = val;
+            written = h;
+            break;
+        }
+        h = (h + 1u) & PATCH_MASK;
+    }
+    dm_set(idx, dm0, dm1, dm2, dm3);
+    return written;
+}
+
+uvec4 key_load_slot(uint idx, uint pb, uint gen_hi,
+                    uint dm0, uint dm1, uint dm2, uint dm3,
+                    out uint slot, out bool hit) {
+    slot = 0xffffffffu;
+    hit = false;
+    if (dm_test(idx, dm0, dm1, dm2, dm3)) {
+        uint h = idx & PATCH_MASK;
+        uint want = gen_hi | idx;
+        for (uint p = 0u; p < PATCH_SLOTS; p++) {
+            uint cur = ptag[pb + h];
+            if (cur == want) {
+                slot = h;
+                hit = true;
+                return pval[pb + h];
+            }
+            if ((cur & 0xfffffe00u) != gen_hi) {
+                slot = h;
+                break;
+            }
+            h = (h + 1u) & PATCH_MASK;
+        }
+    }
+    return USE_SKEY ? SKEY[idx] : jkey[idx];
+}
+
+uint key_store_slot(uint idx, uvec4 val, uint pb, uint gen_hi,
+                    uint slot, bool hit,
+                    inout uint dm0, inout uint dm1, inout uint dm2, inout uint dm3) {
+    if (hit) {
+        pval[pb + slot] = val;
+        return slot;
+    }
+    if (slot != 0xffffffffu) {
+        ptag[pb + slot] = gen_hi | idx;
+        pval[pb + slot] = val;
+        dm_set(idx, dm0, dm1, dm2, dm3);
+        return slot;
+    }
+    return key_store_ret(idx, val, pb, gen_hi, dm0, dm1, dm2, dm3);
+}
+
+uvec4 aesenc(uvec4 s, uvec4 k) {
+    uvec4 a = s & 255u;
+    uvec4 b = bitfieldExtract(s.yzwx, 8, 8);
+    uvec4 c = bitfieldExtract(s.zwxy, 16, 8);
+    uvec4 d = s.wxyz >> 24;
+    return uvec4(T[a.x] ^ T[256u + b.x] ^ T[512u + c.x] ^ T[768u + d.x],
+                 T[a.y] ^ T[256u + b.y] ^ T[512u + c.y] ^ T[768u + d.y],
+                 T[a.z] ^ T[256u + b.z] ^ T[512u + c.z] ^ T[768u + d.z],
+                 T[a.w] ^ T[256u + b.w] ^ T[512u + c.w] ^ T[768u + d.w]) ^ k;
+}
+
+uvec2 aesenc_yw(uvec4 s, uvec2 kyw) {
+    uint oy = T[s.y & 255u]
+            ^ T[256u + bitfieldExtract(s.z, 8, 8)]
+            ^ T[512u + bitfieldExtract(s.w, 16, 8)]
+            ^ T[768u + (s.x >> 24)]
+            ^ kyw.x;
+    uint ow = T[s.w & 255u]
+            ^ T[256u + bitfieldExtract(s.x, 8, 8)]
+            ^ T[512u + bitfieldExtract(s.y, 16, 8)]
+            ^ T[768u + (s.z >> 24)]
+            ^ kyw.y;
+    return uvec2(oy, ow);
+}
+
+uint aesenc_z(uvec4 s, uint kz) {
+    return T[s.z & 255u]
+         ^ T[256u + bitfieldExtract(s.w, 8, 8)]
+         ^ T[512u + bitfieldExtract(s.x, 16, 8)]
+         ^ T[768u + (s.y >> 24)]
+         ^ kz;
+}
+
+uvec4 unpacklo(uvec4 a, uvec4 b) { return uvec4(a.x, b.x, a.y, b.y); }
+uvec4 unpackhi(uvec4 a, uvec4 b) { return uvec4(a.z, b.z, a.w, b.w); }
+
+void aes_quad(inout uvec4 s0, inout uvec4 s1, uint k,
+              uint pb, uint gen_hi, uint dm0, uint dm1, uint dm2, uint dm3) {
+    s0 = aesenc(s0, key_load(k,      pb, gen_hi, dm0, dm1, dm2, dm3));
+    s1 = aesenc(s1, key_load(k + 1u, pb, gen_hi, dm0, dm1, dm2, dm3));
+    s0 = aesenc(s0, key_load(k + 2u, pb, gen_hi, dm0, dm1, dm2, dm3));
+    s1 = aesenc(s1, key_load(k + 3u, pb, gen_hi, dm0, dm1, dm2, dm3));
+    uvec4 lo = unpacklo(s0, s1);
+    s1 = unpackhi(s0, s1);
+    s0 = lo;
+}
+
+// Scalar 16x16->32 carry-less multiply with 3-bit spacing (keeps VGPR pressure low).
+uint clmul16(uint a, uint b) {
+    uint x0 = a & 0x9249u, x1 = a & 0x2492u, x2 = a & 0x4924u;
+    uint y0 = b & 0x9249u, y1 = b & 0x2492u, y2 = b & 0x4924u;
+    return (((x0 * y0) ^ (x1 * y2) ^ (x2 * y1)) & 0x49249249u)
+         | (((x0 * y1) ^ (x1 * y0) ^ (x2 * y2)) & 0x92492492u)
+         | (((x0 * y2) ^ (x1 * y1) ^ (x2 * y0)) & 0x24924924u);
+}
+
+uvec2 clmul32(uint a, uint b) {
+    if (CLMUL_MODE == 0) {
+        uint ah = a >> 16, bh = b >> 16;
+        uint z0 = clmul16(a, b);
+        uint z1 = clmul16(ah, bh);
+        uint z2 = clmul16(a ^ ah, b ^ bh);
+        uint mid = z2 ^ z0 ^ z1;
+        return uvec2(z0 ^ (mid << 16), z1 ^ (mid >> 16));
+    } else {
+        uint lo = b & uint(bitfieldExtract(int(a), 0, 1));
+        uint hi = 0u;
+        uint b1 = b >> 1;
+        for (int i = 1; i < 32; i++) {
+            uint m = uint(bitfieldExtract(int(a), i, 1));
+            lo ^= (b << i) & m;
+            hi ^= (b1 >> (31 - i)) & m;
+        }
+        return uvec2(lo, hi);
+    }
+}
+
+uvec4 cl(uvec4 v) {
+    uvec2 lo = clmul32(v.x, v.z);
+    uvec2 hi = clmul32(v.y, v.w);
+    uvec2 mid = clmul32(v.x ^ v.y, v.z ^ v.w) ^ lo ^ hi;
+    return uvec4(lo.x, lo.y ^ mid.x, hi.x ^ mid.y, hi.y);
+}
+
+uvec4 mulhrs(uvec4 a, uvec4 b) {
+    ivec4 al = bitfieldExtract(ivec4(a), 0, 16), bl = bitfieldExtract(ivec4(b), 0, 16);
+    ivec4 ah = ivec4(a) >> 16, bh = ivec4(b) >> 16;
+    uvec4 lo = uvec4((al * bl + 0x4000) >> 15);
+    uvec4 hi = uvec4((ah * bh + 0x4000) >> 15);
+    return bitfieldInsert(lo, hi, 16, 16);
+}
+
+uint rem64(uvec2 n, uint d) {
+    bool neg = int(n.y) < 0;
+    if (neg) {
+        n.x = 0u - n.x;
+        n.y = ~n.y + uint(n.x == 0u);
+    }
+    if (int(d) < 0) d = 0u - d;
+
+    if (FAST_REM) {
+        float inv = 1.0 / float(d);
+        uint r = n.y;
+        if (r >= d) {
+            uint q0 = uint(min(float(r) * inv, 2147483647.0));
+            uint u0 = r - q0 * d;
+            bool neg_r = int(u0) < 0;
+            uint ur = neg_r ? (0u - u0) : u0;
+            if (ur >= d) {
+                uint q1 = uint(float(ur) * inv);
+                ur -= q1 * d;
+                if (int(ur) < 0) ur += d;
+                else if (ur >= d) ur -= d;
+            }
+            r = (neg_r && ur != 0u) ? (d - ur) : ur;
+        }
+        uint q = uint(min((float(r) * 4294967296.0 + float(n.x)) * inv, 4294967040.0));
+        uint h, l;
+        umulExtended(q, d, h, l);
+        uint lo = n.x - l, hi = r - h - uint(n.x < l);
+        bool below = int(hi) < 0;
+        if (below) {
+            lo = 0u - lo;
+            hi = ~hi + uint(lo == 0u);
+        }
+        q = uint((float(hi) * 4294967296.0 + float(lo)) * inv);
+        umulExtended(q, d, h, l);
+        hi = hi - h - uint(lo < l);
+        lo -= l;
+        if (int(hi) < 0) {
+            lo += d;
+            hi += uint(lo < d);
+        }
+        if (hi != 0u || lo >= d) lo -= d;
+        r = (below && lo != 0u) ? d - lo : lo;
+        return neg ? 0u - r : r;
+    }
+
+    uint r = n.y % d;
+    for (int i = 31; i >= 0; i--) {
+        r = (r << 1) | bitfieldExtract(n.x, i, 1);
+        r = min(r, r - d);
+    }
+    return neg ? 0u - r : r;
+}
+
+// Reconstruct t, r, PB(i) on demand from (nlo, nhi) and push constants (saves VGPRs & SGPRs).
+uvec4 get_t(uint nlo, uint nhi) {
+    return uvec4(pc.prefix.x,
+                 (pc.prefix.y & 0x00ffffffu) | (nlo << 24),
+                 (nlo >> 8) | (nhi << 24),
+                 (nhi >> 8) | (pc.mid0.x << 24));
+}
+
+uvec4 get_r() {
+    uvec4 m0 = pc.mid0;
+    return (m0 >> 8) | (m0.yzwx << 24);
+}
+
+uvec4 get_pb(uint i, uint nlo, uint nhi) {
+    uvec4 base = ((i & 1u) == 0u) ? get_t(nlo, nhi) : get_r();
+    uvec4 mask = ((i & 2u) == 0u) ? (((i & 1u) == 0u) ? pc.mid0 : pc.mid1) : uvec4(0u);
+    return base ^ mask;
+}
+
+uvec4 get_sq(uint i, uvec4 sq0, uvec4 sq2, uint nlo, uint nhi) {
+    if ((i & 1u) != 0u) return ((i & 2u) == 0u) ? s_sq1 : s_sq3;
+    if (CACHE_SQUARES) return ((i & 2u) == 0u) ? sq0 : sq2;
+    return cl(get_pb(i, nlo, nhi));
+}
+
+void main() {
+    for (uint i = gl_LocalInvocationIndex; i < 1024u; i += gl_WorkGroupSize.x) T[i] = te[i];
+    if (USE_SKEY) {
+        for (uint i = gl_LocalInvocationIndex; i < KEY_BLOCKS; i += gl_WorkGroupSize.x) SKEY[i] = jkey[i];
+    }
+    if (gl_LocalInvocationIndex < 2u) {
+        uvec4 rr = get_r();
+        uvec4 src = (gl_LocalInvocationIndex == 0u) ? (pc.mid1 ^ rr) : rr;
+        uvec4 sq = cl(src);
+        if (gl_LocalInvocationIndex == 0u) s_sq1 = sq;
+        else s_sq3 = sq;
+    }
+    barrier();
+
+    uint lane = gl_GlobalInvocationID.x;
+    uint pb_base = lane * PATCH_SLOTS;
+    uint lanes = gl_NumWorkGroups.x * gl_WorkGroupSize.x;
+    uint nlo = pc.nonce_base.x + lane;
+    uint nhi = pc.nonce_base.y + uint(nlo < pc.nonce_base.x);
+
+    for (uint iter = 0u; iter < pc.iters; iter++) {
+        uint gen_hi = (pc.gen + iter) << 9;
+        uint dm0 = 0u, dm1 = 0u, dm2 = 0u, dm3 = 0u;
+        if (gl_WorkGroupSize.x <= 256u) {
+            uint li = gl_LocalInvocationIndex;
+            s_dm[li] = 0u; s_dm[256u + li] = 0u; s_dm[512u + li] = 0u; s_dm[768u + li] = 0u; s_dm[1024u + li] = 0u; s_dm[1280u + li] = 0u; s_dm[1536u + li] = 0u; s_dm[1792u + li] = 0u;
+        }
+
+        uvec4 sq0 = uvec4(0u), sq2 = uvec4(0u);
+        if (CACHE_SQUARES) {
+            uvec4 tv = get_t(nlo, nhi);
+            sq0 = cl(pc.mid0 ^ tv);
+            sq2 = cl(tv);
+        }
+
+        uvec4 acc = USE_SKEY ? SKEY[513u] : jkey[513u];
+
+        for (uint i = 0u; i < 32u; i++) {
+            uvec2 sel = acc.xy;
+            uint ip = (sel.x >> 5) & 511u;
+            uint ix = sel.y & 511u;
+            uint a = (sel.x >> 2) & 7u;
+            uint idx = sel.x & 3u;
+
+            uint slot_p = 0xffffffffu, slot_x = 0xffffffffu;
+            bool hit_p = false, hit_x = false;
+            uvec4 P = key_load_slot(ip, pb_base, gen_hi, dm0, dm1, dm2, dm3, slot_p, hit_p);
+            uvec4 X = (ip == ix) ? P : key_load_slot(ix, pb_base, gen_hi, dm0, dm1, dm2, dm3, slot_x, hit_x);
+            uint slot_meta = (slot_p & 0xffu)
+                           | ((slot_x & 0xffu) << 8)
+                           | (uint(hit_p) << 16)
+                           | (uint(hit_x) << 17)
+                           | (uint(slot_p != 0xffffffffu) << 18)
+                           | (uint(slot_x != 0xffffffffu) << 19);
+
+            uvec4 vP, vX;
+
+            if (a < 4u || a == 7u) {
+                bool fp = (a == 1u || a == 3u);
+                uvec4 F = fp ? P : X;
+                uvec4 S = fp ? X : P;
+                uint pa = (a == 0u || a == 3u) ? (idx ^ 1u) : idx;
+                uint pb = pa ^ 1u;
+
+                uvec4 x1 = F ^ get_pb(pa, nlo, nhi);
+                uvec4 u1 = (a == 2u || a == 3u) ? x1 : cl(x1);
+                if (a == 1u) u1 ^= get_sq(pa, sq0, sq2, nlo, nhi);
+                acc ^= u1;
+
+                bool odd = false;
+                if (a == 3u) {
+                    odd = (acc.x & 1u) != 0u;
+                    acc.x ^= rem64(acc.xy, sel.x);
+                }
+                uvec4 ta = mulhrs(acc, F) ^ F;
+
+                bool even3 = (a == 3u) && !odd;
+                uvec4 x2 = S ^ get_pb(pb, nlo, nhi);
+                uvec4 u2 = x2;
+                if (a == 0u || a == 2u || odd) u2 = cl(x2);
+                if (a == 2u || odd) u2 ^= get_sq(pb, sq0, sq2, nlo, nhi);
+                if (even3) u2 = get_pb(pb, nlo, nhi);
+                acc ^= u2;
+                uvec4 tb = even3 ? S : (mulhrs(acc, S) ^ S);
+
+                uvec4 vS = (ip == ix) ? tb : ta;
+                vP = fp ? tb : vS;
+                vX = fp ? vS : tb;
+            } else {
+                uint rounds = sel.y >> 29;
+                uint bits8 = (sel.x >> 28) | (sel.y << 4);
+                uint steps = (a == 4u) ? 3u : (rounds + 1u);
+                uint rc = ip;
+                uint off = 0u;
+                uvec4 t1 = (a == 4u) ? get_pb(idx ^ 1u, nlo, nhi) : uvec4(0u);
+                uvec4 t2 = (a == 4u) ? get_pb(idx, nlo, nhi) : uvec4(0u);
+                uvec4 last = uvec4(0u);
+
+                for (uint s = 0u; s < steps; s++) {
+                    bool is4 = (a == 4u);
+                    uint rnd = (rounds - s) & 7u;
+                    uint bit = (bits8 >> rnd) & 1u;
+                    bool do_aes = is4 || (a == 5u && bit == 0u);
+                    bool do_rem6 = (a == 6u && bit == 1u);
+
+                    uvec4 one = uvec4(0u), tmp = uvec4(0u);
+                    if (!is4) {
+                        one = key_load(rc, pb_base, gen_hi, dm0, dm1, dm2, dm3);
+                        rc++;
+                        tmp = get_pb(idx ^ ((rnd ^ bit) & 1u), nlo, nhi);
+                    }
+                    if (do_aes) {
+                        uvec4 q0 = is4 ? t1 : one;
+                        uvec4 q1 = is4 ? t2 : tmp;
+                        aes_quad(q0, q1, is4 ? (ip + 4u * s) : (rc + off),
+                                 pb_base, gen_hi, dm0, dm1, dm2, dm3);
+                        if (is4) {
+                            t1 = q0;
+                            t2 = q1;
+                            if (s == 2u) acc ^= q0 ^ q1;
+                        } else {
+                            off += 4u;
+                            acc ^= q0 ^ q1;
+                        }
+                    } else if (do_rem6) {
+                        last = one ^ tmp;
+                        acc.x ^= rem64(last.xy, sel.x);
+                    } else {
+                        uvec4 c = cl(one ^ tmp);
+                        if (a == 5u) {
+                            acc ^= c;
+                        } else {
+                            acc ^= mulhrs(acc, c);
+                            last = c;
+                        }
+                    }
+                }
+
+                if (a == 6u) {
+                    vP = X ^ acc;
+                    vX = (ip == ix) ? vP : last;
+                } else {
+                    vP = X;
+                    vX = (ip == ix) ? X : (P ^ mulhrs(acc, P));
+                }
+            }
+
+            uint sp = ((slot_meta & (1u << 18)) != 0u) ? (slot_meta & 0xffu) : 0xffffffffu;
+            uint sx = ((slot_meta & (1u << 19)) != 0u) ? ((slot_meta >> 8) & 0xffu) : 0xffffffffu;
+            bool hp = (slot_meta & (1u << 16)) != 0u;
+            bool hx = (slot_meta & (1u << 17)) != 0u;
+            uint used_p = key_store_slot(ip, vP, pb_base, gen_hi, sp, hp, dm0, dm1, dm2, dm3);
+            if (ip != ix) {
+                if (!hx && sx == used_p) sx = 0xffffffffu;
+                key_store_slot(ix, vX, pb_base, gen_hi, sx, hx, dm0, dm1, dm2, dm3);
+            }
+
+            if (V23) {
+                uint pi = sel.x & 3u;
+                uvec4 pq = (((pi ^ (pi >> 1)) & 1u) == 0u ? pc.mid0 : pc.mid1) ^ get_r() ^ get_t(nlo, nhi);
+                uvec4 pqx = (pc.mid0 ^ pc.mid1) ^ get_pb(pi ^ 3u, nlo, nhi);
+                uvec4 xr = cl(pq ^ (vP ^ vX)) ^ uvec4(i + 1u, 0u, 0xffffffffu, 0xffffffffu);
+                acc ^= xr ^ cl(pqx ^ xr);
+            }
+        }
+
+        acc.x ^= 0x10000u;
+        uint z = acc.z, h = acc.w;
+        uint qlo = z ^ (z << 1) ^ (z << 3) ^ (z << 4);
+        uint qup = h ^ ((h << 1) | (z >> 31)) ^ ((h << 3) | (z >> 29)) ^ ((h << 4) | (z >> 28));
+        uint n = (h >> 31) ^ (h >> 29) ^ (h >> 28);
+        uint red = n ^ (n << 1) ^ (n << 3) ^ (n << 4);
+        uvec2 inter = uvec2(qlo ^ red ^ acc.x, qup ^ acc.y);
+
+        uvec4 b2 = uvec4(get_t(nlo, nhi).xyz, (nhi >> 8) | (inter.x << 24));
+        uvec2 rot = (inter >> 8) | (inter.yx << 24);
+        uvec4 b3 = rot.xyxy;
+        uint k = inter.x & 511u;
+        uvec4 s0 = pc.mid0, s1 = pc.mid1, s2 = b2, s3 = b3;
+        for (uint rr = 0u; rr < 3u; rr++) {
+            uint kr = k + rr * 8u;
+            uvec4 k0 = key_load(kr,      pb_base, gen_hi, dm0, dm1, dm2, dm3);
+            uvec4 k1 = key_load(kr + 1u, pb_base, gen_hi, dm0, dm1, dm2, dm3);
+            uvec4 k2 = key_load(kr + 2u, pb_base, gen_hi, dm0, dm1, dm2, dm3);
+            uvec4 k3 = key_load(kr + 3u, pb_base, gen_hi, dm0, dm1, dm2, dm3);
+            s0 = aesenc(s0, k0);
+            s1 = aesenc(s1, k1);
+            s2 = aesenc(s2, k2);
+            s3 = aesenc(s3, k3);
+            uvec4 k4 = key_load(kr + 4u, pb_base, gen_hi, dm0, dm1, dm2, dm3);
+            uvec4 k5 = key_load(kr + 5u, pb_base, gen_hi, dm0, dm1, dm2, dm3);
+            uvec4 k6 = key_load(kr + 6u, pb_base, gen_hi, dm0, dm1, dm2, dm3);
+            uvec4 k7 = key_load(kr + 7u, pb_base, gen_hi, dm0, dm1, dm2, dm3);
+            s0 = aesenc(s0, k4);
+            s1 = aesenc(s1, k5);
+            s2 = aesenc(s2, k6);
+            s3 = aesenc(s3, k7);
+            uvec4 tmp = unpacklo(s0, s1);
+            s0 = unpackhi(s0, s1);
+            s1 = unpacklo(s2, s3);
+            s2 = unpackhi(s2, s3);
+            s3 = unpacklo(s0, s2);
+            s0 = unpackhi(s0, s2);
+            s2 = unpackhi(s1, tmp);
+            s1 = unpacklo(s1, tmp);
+        }
+        uint kr3 = k + 24u;
+        uvec4 r0 = key_load(kr3,      pb_base, gen_hi, dm0, dm1, dm2, dm3);
+        uvec4 r1 = key_load(kr3 + 1u, pb_base, gen_hi, dm0, dm1, dm2, dm3);
+        uvec4 r2 = key_load(kr3 + 2u, pb_base, gen_hi, dm0, dm1, dm2, dm3);
+        uvec4 r3 = key_load(kr3 + 3u, pb_base, gen_hi, dm0, dm1, dm2, dm3);
+        s0 = aesenc(s0, r0);
+        s1 = aesenc(s1, r1);
+        s2 = aesenc(s2, r2);
+        s3 = aesenc(s3, r3);
+        uvec2 yw0_k = key_load(kr3 + 4u, pb_base, gen_hi, dm0, dm1, dm2, dm3).yw;
+        uvec2 yw1_k = key_load(kr3 + 5u, pb_base, gen_hi, dm0, dm1, dm2, dm3).yw;
+        uvec2 yw2_k = key_load(kr3 + 6u, pb_base, gen_hi, dm0, dm1, dm2, dm3).yw;
+        uvec2 yw3_k = key_load(kr3 + 7u, pb_base, gen_hi, dm0, dm1, dm2, dm3).yw;
+        uvec2 yw0 = aesenc_yw(s0, yw0_k);
+        uvec2 yw1 = aesenc_yw(s1, yw1_k);
+        uvec2 yw2 = aesenc_yw(s2, yw2_k);
+        uvec2 yw3 = aesenc_yw(s3, yw3_k);
+        s0 = uvec4(yw0.y, yw2.y, yw1.y, yw3.y);
+        s2 = uvec4(yw2.x, yw0.x, yw3.x, yw1.x);
+
+        uvec4 fk0 = key_load(k + 32u, pb_base, gen_hi, dm0, dm1, dm2, dm3);
+        uvec4 fk2 = key_load(k + 34u, pb_base, gen_hi, dm0, dm1, dm2, dm3);
+        s0 = aesenc(s0, fk0);
+        s2 = aesenc(s2, fk2);
+        uint fz0 = key_load(k + 36u, pb_base, gen_hi, dm0, dm1, dm2, dm3).z;
+        uint fz2 = key_load(k + 38u, pb_base, gen_hi, dm0, dm1, dm2, dm3).z;
+        uvec2 top = uvec2(aesenc_z(s0, fz0) ^ b3.x,
+                          aesenc_z(s2, fz2) ^ b3.y);
+
+        if (top.y < pc.target.y || (top.y == pc.target.y && top.x <= pc.target.x)) {
+            uint slot = atomicAdd(count, 1u);
+            if (slot < MAX_FOUND) found[slot] = uvec2(nlo, nhi);
+        }
+        if (pc.verify != 0u && iter == pc.iters - 1u) dbg[lane] = top;
+
+        nlo += lanes;
+        nhi += uint(nlo < lanes);
+    }
+}
