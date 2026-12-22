@@ -12,10 +12,11 @@ Standalone Rust implementation of **VerusHash 2.2 and 2.3** with a hardware-acce
 
 Measured on **VerusHash 2.3** (`--version 2.3`):
 
-| Setup | Hashrate | Notes |
-|---|---|---|
-| **AMD Radeon RX 580 2048SP** (`gfx803`, GPU only) | **6.11–6.12 MH/s** | Default settings (`lanes=163840`, `wg=256`, `recompute`, `fast`, `mul`) |
-| **RX 580 2048SP + 8 CPU cores** (combined) | **17.28 MH/s** | `--gpu --threads 8 --gpu-lanes 131072` |
+| Setup | Sustained Avg | 1s Peak Tick | Notes |
+|---|---|---|---|
+| **AMD Radeon RX 580 2048SP** (`gfx803`, GPU only) | **6.12 MH/s** | **9.66 MH/s** | Default settings (`lanes=163840`, `wg=256`, `recompute`, `fast`, `mul`) |
+| **8 CPU cores** (CPU only) | **12.56 MH/s** | **12.92 MH/s** | `--threads 8` |
+| **RX 580 2048SP + 8 CPU cores** (combined) | **17.75 MH/s** | **21.35 MH/s** | `--gpu --threads 8 --gpu-lanes 131072` (GPU peak tick **9.74 MH/s**) |
 
 Kernel statistics reported on RX 580 2048SP via `VK_KHR_pipeline_executable_properties`:
 `VGPR=80`, `SGPR=58`, `LDS=21152 B`, `scratch=0 B` (**3 waves/SIMD**, zero register spills).
