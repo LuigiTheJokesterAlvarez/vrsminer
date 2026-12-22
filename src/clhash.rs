@@ -407,32 +407,22 @@ pub(crate) mod hw {
     #[inline(always)]
     pub(crate) unsafe fn core<S: Simd, const V23: bool, const TRACK: bool>(
         key: *mut Block128,
+        b0: S::V,
+        b1: S::V,
         pbuf_copy: [S::V; 4],
         dirty: *mut u16,
     ) -> u64 {
         const { assert!(KEY_BLOCK_MASK + 40 <= VERUS_KEY_BLOCKS) };
         let mut acc = S::load(key.add(KEY_BLOCK_MASK + 2));
-        let mix = v23_mix::<S, V23>(&pbuf_copy);
+        let b0_xor_b1 = S::xor(b0, b1);
+        let b01 = [b0, b1];
+        let rt = S::xor(pbuf_copy[2], pbuf_copy[3]);
 
         for i in 0..32u64 {
-            step::<S, V23, TRACK>(key, &pbuf_copy, &mix, &mut acc, i, dirty);
+            step::<S, V23, TRACK>(key, &pbuf_copy, &b01, b0_xor_b1, rt, &mut acc, i, dirty);
         }
 
         finish::<S>(acc)
-    }
-
-    /// For each `pi`: `[p ^ qx, p ^ q ^ px]`, the per-iteration V2.3 operands.
-    #[inline(always)]
-    unsafe fn v23_mix<S: Simd, const V23: bool>(p: &[S::V; 4]) -> [[S::V; 2]; 4] {
-        if !V23 {
-            return [[p[0]; 2]; 4];
-        }
-        core::array::from_fn(|i| {
-            [
-                S::xor(p[i], p[i ^ 3]),
-                S::xor(p[i], S::xor(p[i ^ 1], p[i ^ 2])),
-            ]
-        })
     }
 
     #[inline(always)]
@@ -447,224 +437,216 @@ pub(crate) mod hw {
     unsafe fn step<S: Simd, const V23: bool, const TRACK: bool>(
         key: *mut Block128,
         pbuf_copy: &[S::V; 4],
-        mix: &[[S::V; 2]; 4],
+        b01: &[S::V; 2],
+        b0_xor_b1: S::V,
+        rt: S::V,
         state: &mut S::V,
         i: u64,
         dirty: *mut u16,
     ) {
         let mut acc = *state;
-            let selector = S::low(acc);
-            let prand_idx = ((selector >> 5) as usize) & KEY_BLOCK_MASK;
-            let prandex_idx = ((selector >> 32) as usize) & KEY_BLOCK_MASK;
-            if TRACK {
-                let di = (i as usize) * 2;
-                *dirty.add(di) = prand_idx as u16;
-                *dirty.add(di + 1) = prandex_idx as u16;
-            }
-            let pbuf_idx = (selector & 3) as usize;
-            let pbuf_alt_idx = pbuf_idx ^ 1;
+        let selector = S::low(acc);
+        let prand_idx = ((selector >> 5) as usize) & KEY_BLOCK_MASK;
+        let prandex_idx = ((selector >> 32) as usize) & KEY_BLOCK_MASK;
+        if TRACK {
+            let di = (i as usize) * 2;
+            *dirty.add(di) = prand_idx as u16;
+            *dirty.add(di + 1) = prandex_idx as u16;
+        }
+        let pbuf_idx = (selector & 3) as usize;
+        let pbuf_alt_idx = pbuf_idx ^ 1;
 
-            match selector & 0x1c {
-                0x00 => {
-                    let temp1 = S::load(key.add(prandex_idx));
-                    let temp2 = *pbuf_copy.get_unchecked(pbuf_alt_idx);
-                    let add1 = S::xor(temp1, temp2);
-                    acc = S::xor(S::clmul_self(add1), acc);
-                    let tempa2 = S::xor(S::mulhrs(acc, temp1), temp1);
-                    let temp12 = S::load(key.add(prand_idx));
-                    S::store(key.add(prand_idx), tempa2);
-                    let temp22 = *pbuf_copy.get_unchecked(pbuf_idx);
-                    let add12 = S::xor(temp12, temp22);
-                    acc = S::xor(S::clmul_self(add12), acc);
-                    let tempb2 = S::xor(S::mulhrs(acc, temp12), temp12);
-                    S::store(key.add(prandex_idx), tempb2);
+        match selector & 0x1c {
+            0x00 => {
+                let temp1 = S::load(key.add(prandex_idx));
+                let temp2 = *pbuf_copy.get_unchecked(pbuf_alt_idx);
+                let add1 = S::xor(temp1, temp2);
+                acc = S::xor(S::clmul_self(add1), acc);
+                let tempa2 = S::xor(S::mulhrs(acc, temp1), temp1);
+                let temp12 = S::load(key.add(prand_idx));
+                S::store(key.add(prand_idx), tempa2);
+                let temp22 = *pbuf_copy.get_unchecked(pbuf_idx);
+                let add12 = S::xor(temp12, temp22);
+                acc = S::xor(S::clmul_self(add12), acc);
+                let tempb2 = S::xor(S::mulhrs(acc, temp12), temp12);
+                S::store(key.add(prandex_idx), tempb2);
+            }
+            0x04 => {
+                let temp1 = S::load(key.add(prand_idx));
+                let temp2 = *pbuf_copy.get_unchecked(pbuf_idx);
+                let add1 = S::xor(temp1, temp2);
+                acc = S::xor(S::clmul_self(add1), acc);
+                acc = S::xor(S::clmul_self(temp2), acc);
+                let tempa2 = S::xor(S::mulhrs(acc, temp1), temp1);
+                let temp12 = S::load(key.add(prandex_idx));
+                S::store(key.add(prandex_idx), tempa2);
+                let temp22 = *pbuf_copy.get_unchecked(pbuf_alt_idx);
+                acc = S::xor(S::xor(temp12, temp22), acc);
+                let tempb2 = S::xor(S::mulhrs(acc, temp12), temp12);
+                S::store(key.add(prand_idx), tempb2);
+            }
+            0x08 => {
+                let temp1 = S::load(key.add(prandex_idx));
+                let temp2 = *pbuf_copy.get_unchecked(pbuf_idx);
+                acc = S::xor(S::xor(temp1, temp2), acc);
+                let tempa2 = S::xor(S::mulhrs(acc, temp1), temp1);
+                let temp12 = S::load(key.add(prand_idx));
+                S::store(key.add(prand_idx), tempa2);
+                let temp22 = *pbuf_copy.get_unchecked(pbuf_alt_idx);
+                let add12 = S::xor(temp12, temp22);
+                acc = S::xor(S::clmul_self(add12), acc);
+                acc = S::xor(S::clmul_self(temp22), acc);
+                let tempb2 = S::xor(S::mulhrs(acc, temp12), temp12);
+                S::store(key.add(prandex_idx), tempb2);
+            }
+            0x0c => {
+                let temp1 = S::load(key.add(prand_idx));
+                let temp2 = *pbuf_copy.get_unchecked(pbuf_alt_idx);
+                let divisor = (selector as u32) as i32;
+                acc = S::xor(S::xor(temp1, temp2), acc);
+                let dividend = S::low(acc) as i64;
+                let modulo = S::set(u64::from(S::rem(dividend, divisor)), 0);
+                acc = S::xor(modulo, acc);
+                let tempa2 = S::xor(S::mulhrs(acc, temp1), temp1);
+                let bit = dividend as u64 & 1;
+                let temp12 = S::load(key.add(prandex_idx));
+                S::store(key.add(prandex_idx), tempa2);
+                let temp22 = *pbuf_copy.get_unchecked(pbuf_idx);
+                let add12 = S::xor(temp12, temp22);
+                let odd = S::xor(S::clmul_self(add12), acc);
+                let odd = S::xor(S::clmul_self(temp22), odd);
+                let tempb2 = S::xor(S::mulhrs(odd, temp12), temp12);
+                S::store(key.add(prand_idx), S::select(bit, tempb2, temp12));
+                acc = S::select(bit, odd, S::xor(temp22, acc));
+            }
+            0x10 => {
+                let mut temp1 = *pbuf_copy.get_unchecked(pbuf_alt_idx);
+                let mut temp2 = *pbuf_copy.get_unchecked(pbuf_idx);
+                aes2::<S>(&mut temp1, &mut temp2, key.add(prand_idx));
+                mix2::<S>(&mut temp1, &mut temp2);
+                aes2::<S>(&mut temp1, &mut temp2, key.add(prand_idx + 4));
+                mix2::<S>(&mut temp1, &mut temp2);
+                aes2::<S>(&mut temp1, &mut temp2, key.add(prand_idx + 8));
+                mix2::<S>(&mut temp1, &mut temp2);
+                acc = S::xor(temp2, S::xor(temp1, acc));
+                let tempa1 = S::load(key.add(prand_idx));
+                let tempa3 = S::xor(tempa1, S::mulhrs(acc, tempa1));
+                let tempa4 = S::load(key.add(prandex_idx));
+                S::store(key.add(prandex_idx), tempa3);
+                S::store(key.add(prand_idx), tempa4);
+            }
+            0x14 => {
+                let p = [
+                    *pbuf_copy.get_unchecked(pbuf_idx),
+                    *pbuf_copy.get_unchecked(pbuf_alt_idx),
+                ];
+                macro_rules! run {
+                    ($($r:literal)*) => {{
+                        let mut rc = key.add(prand_idx);
+                        let mut off = 0usize;
+                        $(
+                            let bit = (selector >> (28 + $r)) & 1;
+                            let onekey = S::load(rc);
+                            rc = rc.add(1);
+                            let temp2 = p[(($r ^ bit) & 1) as usize];
+                            let clm = S::clmul_self(S::xor(onekey, temp2));
+                            let (mut a0, mut a1) = (onekey, temp2);
+                            aes2::<S>(&mut a0, &mut a1, rc.add(off));
+                            off += 4 * (bit ^ 1) as usize;
+                            mix2::<S>(&mut a0, &mut a1);
+                            acc = S::xor(acc, S::select(bit, clm, S::xor(a0, a1)));
+                        )*
+                        let _ = (rc, off);
+                    }};
                 }
-                0x04 => {
-                    let temp1 = S::load(key.add(prand_idx));
-                    let temp2 = *pbuf_copy.get_unchecked(pbuf_idx);
-                    let add1 = S::xor(temp1, temp2);
-                    acc = S::xor(S::clmul_self(add1), acc);
-                    acc = S::xor(S::clmul_self(temp2), acc);
-                    let tempa2 = S::xor(S::mulhrs(acc, temp1), temp1);
-                    let temp12 = S::load(key.add(prandex_idx));
-                    S::store(key.add(prandex_idx), tempa2);
-                    let temp22 = *pbuf_copy.get_unchecked(pbuf_alt_idx);
-                    acc = S::xor(S::xor(temp12, temp22), acc);
-                    let tempb2 = S::xor(S::mulhrs(acc, temp12), temp12);
-                    S::store(key.add(prand_idx), tempb2);
+                match selector >> 61 {
+                    0 => run!(0u64),
+                    1 => run!(1u64 0u64),
+                    2 => run!(2u64 1u64 0u64),
+                    3 => run!(3u64 2u64 1u64 0u64),
+                    4 => run!(4u64 3u64 2u64 1u64 0u64),
+                    5 => run!(5u64 4u64 3u64 2u64 1u64 0u64),
+                    6 => run!(6u64 5u64 4u64 3u64 2u64 1u64 0u64),
+                    _ => run!(7u64 6u64 5u64 4u64 3u64 2u64 1u64 0u64),
                 }
-                0x08 => {
-                    let temp1 = S::load(key.add(prandex_idx));
-                    let temp2 = *pbuf_copy.get_unchecked(pbuf_idx);
-                    acc = S::xor(S::xor(temp1, temp2), acc);
-                    let tempa2 = S::xor(S::mulhrs(acc, temp1), temp1);
-                    let temp12 = S::load(key.add(prand_idx));
-                    S::store(key.add(prand_idx), tempa2);
-                    let temp22 = *pbuf_copy.get_unchecked(pbuf_alt_idx);
-                    let add12 = S::xor(temp12, temp22);
-                    acc = S::xor(S::clmul_self(add12), acc);
-                    acc = S::xor(S::clmul_self(temp22), acc);
-                    let tempb2 = S::xor(S::mulhrs(acc, temp12), temp12);
-                    S::store(key.add(prandex_idx), tempb2);
-                }
-                0x0c => {
-                    let temp1 = S::load(key.add(prand_idx));
-                    let temp2 = *pbuf_copy.get_unchecked(pbuf_alt_idx);
-                    let divisor = (selector as u32) as i32;
-                    acc = S::xor(S::xor(temp1, temp2), acc);
-                    let dividend = S::low(acc) as i64;
-                    // selector & 0x1c is 0x0c here, so divisor is not 0 or -1.
-                    let modulo = S::set(u64::from(S::rem(dividend, divisor)), 0);
-                    acc = S::xor(modulo, acc);
-                    let tempa2 = S::xor(S::mulhrs(acc, temp1), temp1);
-                    // 50/50 on a hash bit: compute both outcomes and select.
-                    let bit = dividend as u64 & 1;
-                    let temp12 = S::load(key.add(prandex_idx));
-                    S::store(key.add(prandex_idx), tempa2);
-                    let temp22 = *pbuf_copy.get_unchecked(pbuf_idx);
-                    let add12 = S::xor(temp12, temp22);
-                    let odd = S::xor(S::clmul_self(add12), acc);
-                    let odd = S::xor(S::clmul_self(temp22), odd);
-                    let tempb2 = S::xor(S::mulhrs(odd, temp12), temp12);
-                    S::store(key.add(prand_idx), S::select(bit, tempb2, temp12));
-                    acc = S::select(bit, odd, S::xor(temp22, acc));
-                }
-                0x10 => {
-                    let mut temp1 = *pbuf_copy.get_unchecked(pbuf_alt_idx);
-                    let mut temp2 = *pbuf_copy.get_unchecked(pbuf_idx);
-                    aes2::<S>(&mut temp1, &mut temp2, key.add(prand_idx));
-                    mix2::<S>(&mut temp1, &mut temp2);
-                    aes2::<S>(&mut temp1, &mut temp2, key.add(prand_idx + 4));
-                    mix2::<S>(&mut temp1, &mut temp2);
-                    aes2::<S>(&mut temp1, &mut temp2, key.add(prand_idx + 8));
-                    mix2::<S>(&mut temp1, &mut temp2);
-                    acc = S::xor(temp2, S::xor(temp1, acc));
-                    let tempa1 = S::load(key.add(prand_idx));
-                    let tempa3 = S::xor(tempa1, S::mulhrs(acc, tempa1));
-                    let tempa4 = S::load(key.add(prandex_idx));
-                    S::store(key.add(prandex_idx), tempa3);
-                    S::store(key.add(prand_idx), tempa4);
-                }
-                0x14 => {
-                    // Each round takes one of two cheap paths on a random bit.
-                    // Neither path depends on `acc`, so compute both and pick:
-                    // that costs less than mispredicting half the rounds.
-                    // Up to 8 rounds, each taking one of two short paths on a
-                    // random hash bit. Neither path reads `acc`, so both are
-                    // computed and one selected: cheaper than mispredicting half
-                    // the rounds. Unrolled per round count, one jump per entry.
-                    // The speculative AES keys stay in bounds: at most block
-                    // 511 + 8 + 28 + 3 < 552.
-                    let p = [
-                        *pbuf_copy.get_unchecked(pbuf_idx),
-                        *pbuf_copy.get_unchecked(pbuf_alt_idx),
-                    ];
-                    macro_rules! run {
-                        ($($r:literal)*) => {{
-                            let mut rc = key.add(prand_idx);
-                            let mut off = 0usize;
-                            $(
-                                let bit = (selector >> (28 + $r)) & 1;
-                                let onekey = S::load(rc);
-                                rc = rc.add(1);
-                                let temp2 = p[(($r ^ bit) & 1) as usize];
-                                let clm = S::clmul_self(S::xor(onekey, temp2));
-                                let (mut a0, mut a1) = (onekey, temp2);
-                                aes2::<S>(&mut a0, &mut a1, rc.add(off));
-                                off += 4 * (bit ^ 1) as usize;
-                                mix2::<S>(&mut a0, &mut a1);
-                                acc = S::xor(acc, S::select(bit, clm, S::xor(a0, a1)));
-                            )*
-                            let _ = (rc, off);
-                        }};
-                    }
-                    match selector >> 61 {
-                        0 => run!(0u64),
-                        1 => run!(1u64 0u64),
-                        2 => run!(2u64 1u64 0u64),
-                        3 => run!(3u64 2u64 1u64 0u64),
-                        4 => run!(4u64 3u64 2u64 1u64 0u64),
-                        5 => run!(5u64 4u64 3u64 2u64 1u64 0u64),
-                        6 => run!(6u64 5u64 4u64 3u64 2u64 1u64 0u64),
-                        _ => run!(7u64 6u64 5u64 4u64 3u64 2u64 1u64 0u64),
-                    }
-                    let tempa1 = S::load(key.add(prand_idx));
-                    let tempa3 = S::xor(tempa1, S::mulhrs(acc, tempa1));
-                    let tempa4 = S::load(key.add(prandex_idx));
-                    S::store(key.add(prandex_idx), tempa3);
-                    S::store(key.add(prand_idx), tempa4);
-                }
-                0x18 => {
-                    let mut rounds = selector >> 61;
-                    let mut rc_idx = prand_idx;
-                    let mut onekey;
-                    loop {
-                        if (selector & (0x1000_0000u64 << rounds)) != 0 {
-                            onekey = S::load(key.add(rc_idx));
-                            rc_idx += 1;
-                            let temp2 = *pbuf_copy.get_unchecked(if (rounds & 1) != 0 {
-                                pbuf_idx
-                            } else {
-                                pbuf_alt_idx
-                            });
-                            onekey = S::xor(onekey, temp2);
-                            let divisor = (selector as u32) as i32;
-                            let dividend = S::low(onekey) as i64;
-                            // selector & 0x1c is 0x18 here, so divisor is not 0 or -1.
-                            let modulo = S::set(u64::from(S::rem(dividend, divisor)), 0);
-                            acc = S::xor(modulo, acc);
+                let tempa1 = S::load(key.add(prand_idx));
+                let tempa3 = S::xor(tempa1, S::mulhrs(acc, tempa1));
+                let tempa4 = S::load(key.add(prandex_idx));
+                S::store(key.add(prandex_idx), tempa3);
+                S::store(key.add(prand_idx), tempa4);
+            }
+            0x18 => {
+                let mut rounds = selector >> 61;
+                let mut rc_idx = prand_idx;
+                let mut onekey;
+                loop {
+                    if (selector & (0x1000_0000u64 << rounds)) != 0 {
+                        onekey = S::load(key.add(rc_idx));
+                        rc_idx += 1;
+                        let temp2 = *pbuf_copy.get_unchecked(if (rounds & 1) != 0 {
+                            pbuf_idx
                         } else {
-                            onekey = S::load(key.add(rc_idx));
-                            rc_idx += 1;
-                            let temp2 = *pbuf_copy.get_unchecked(if (rounds & 1) != 0 {
-                                pbuf_alt_idx
-                            } else {
-                                pbuf_idx
-                            });
-                            let add1 = S::xor(onekey, temp2);
-                            onekey = S::clmul_self(add1);
-                            acc = S::xor(S::mulhrs(acc, onekey), acc);
-                        }
-                        if rounds == 0 {
-                            break;
-                        }
-                        rounds -= 1;
+                            pbuf_alt_idx
+                        });
+                        onekey = S::xor(onekey, temp2);
+                        let divisor = (selector as u32) as i32;
+                        let dividend = S::low(onekey) as i64;
+                        let modulo = S::set(u64::from(S::rem(dividend, divisor)), 0);
+                        acc = S::xor(modulo, acc);
+                    } else {
+                        onekey = S::load(key.add(rc_idx));
+                        rc_idx += 1;
+                        let temp2 = *pbuf_copy.get_unchecked(if (rounds & 1) != 0 {
+                            pbuf_alt_idx
+                        } else {
+                            pbuf_idx
+                        });
+                        let add1 = S::xor(onekey, temp2);
+                        onekey = S::clmul_self(add1);
+                        acc = S::xor(S::mulhrs(acc, onekey), acc);
                     }
-                    let tempa3 = S::load(key.add(prandex_idx));
-                    let tempa4 = S::xor(tempa3, acc);
-                    S::store(key.add(prandex_idx), onekey);
-                    S::store(key.add(prand_idx), tempa4);
+                    if rounds == 0 {
+                        break;
+                    }
+                    rounds -= 1;
                 }
-                _ => {
-                    let temp1 = *pbuf_copy.get_unchecked(pbuf_idx);
-                    let temp2 = S::load(key.add(prandex_idx));
-                    let add1 = S::xor(temp1, temp2);
-                    acc = S::xor(S::clmul_self(add1), acc);
-                    let tempa2 = S::xor(S::mulhrs(acc, temp2), temp2);
-                    let tempa3 = S::load(key.add(prand_idx));
-                    S::store(key.add(prand_idx), tempa2);
-                    acc = S::xor(tempa3, acc);
-                    acc = S::xor(*pbuf_copy.get_unchecked(pbuf_alt_idx), acc);
-                    let tempb2 = S::xor(S::mulhrs(acc, tempa3), tempa3);
-                    S::store(key.add(prandex_idx), tempb2);
-                }
+                let tempa3 = S::load(key.add(prandex_idx));
+                let tempa4 = S::xor(tempa3, acc);
+                S::store(key.add(prandex_idx), onekey);
+                S::store(key.add(prand_idx), tempa4);
             }
+            _ => {
+                let temp1 = *pbuf_copy.get_unchecked(pbuf_idx);
+                let temp2 = S::load(key.add(prandex_idx));
+                let add1 = S::xor(temp1, temp2);
+                acc = S::xor(S::clmul_self(add1), acc);
+                let tempa2 = S::xor(S::mulhrs(acc, temp2), temp2);
+                let tempa3 = S::load(key.add(prand_idx));
+                S::store(key.add(prand_idx), tempa2);
+                acc = S::xor(tempa3, acc);
+                acc = S::xor(*pbuf_copy.get_unchecked(pbuf_alt_idx), acc);
+                let tempb2 = S::xor(S::mulhrs(acc, tempa3), tempa3);
+                S::store(key.add(prandex_idx), tempb2);
+            }
+        }
 
-            if V23 {
-                let [pq, pqx] = *mix.get_unchecked((selector & 3) as usize);
-                let rcst = S::set(i + 1, u64::MAX);
-                let addp = S::xor(
-                    pq,
-                    S::xor(
-                        S::load(key.add(prand_idx)),
-                        S::load(key.add(prandex_idx)),
-                    ),
-                );
-                let clp = S::clmul_self(addp);
-                let x = S::xor(clp, rcst);
-                let clq = S::clmul_self(S::xor(pqx, x));
-                acc = S::xor(acc, S::xor(x, clq));
-            }
+        if V23 {
+            let pi = (selector & 3) as usize;
+            let pq = S::xor(rt, *b01.get_unchecked((pi ^ (pi >> 1)) & 1));
+            let pqx = S::xor(b0_xor_b1, *pbuf_copy.get_unchecked(pi ^ 3));
+            let rcst = S::set(i + 1, u64::MAX);
+            let addp = S::xor(
+                pq,
+                S::xor(
+                    S::load(key.add(prand_idx)),
+                    S::load(key.add(prandex_idx)),
+                ),
+            );
+            let clp = S::clmul_self(addp);
+            let x = S::xor(clp, rcst);
+            let clq = S::clmul_self(S::xor(pqx, x));
+            acc = S::xor(acc, S::xor(x, clq));
+        }
         *state = acc;
     }
 
@@ -672,15 +654,19 @@ pub(crate) mod hw {
     #[inline(always)]
     pub(crate) unsafe fn core_lanes<S: Simd, const V23: bool, const L: usize>(
         key: [*mut Block128; L],
+        b0: S::V,
+        b1: S::V,
         pbuf: &[[S::V; 4]; L],
         dirty: [*mut u16; L],
     ) -> [u64; L] {
         let mut acc: [S::V; L] =
             core::array::from_fn(|l| S::load(key[l].add(KEY_BLOCK_MASK + 2)));
-        let mix: [_; L] = core::array::from_fn(|l| v23_mix::<S, V23>(&pbuf[l]));
+        let b0_xor_b1 = S::xor(b0, b1);
+        let b01 = [b0, b1];
+        let rt: [S::V; L] = core::array::from_fn(|l| S::xor(pbuf[l][2], pbuf[l][3]));
         for i in 0..32u64 {
             for l in 0..L {
-                step::<S, V23, true>(key[l], &pbuf[l], &mix[l], &mut acc[l], i, dirty[l]);
+                step::<S, V23, true>(key[l], &pbuf[l], &b01, b0_xor_b1, rt[l], &mut acc[l], i, dirty[l]);
             }
         }
         core::array::from_fn(|l| finish::<S>(acc[l]))
@@ -697,10 +683,9 @@ pub(crate) mod hw {
         let b2 = Native::load(&buf[2]);
         let b3 = Native::load(&buf[3]);
         let pbuf = [Native::xor(b0, b2), Native::xor(b1, b3), b2, b3];
-        core::<Native, V23, false>(key.as_mut_ptr(), pbuf, core::ptr::null_mut())
+        core::<Native, V23, false>(key.as_mut_ptr(), b0, b1, pbuf, core::ptr::null_mut())
     }
 }
-
 #[inline]
 pub fn verusclhash(key: &mut [Block128; VERUS_KEY_BLOCKS], buf: &State64, v2_3: bool) -> u64 {
     #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]

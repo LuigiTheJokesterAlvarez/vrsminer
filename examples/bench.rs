@@ -6,20 +6,20 @@ fn main() {
         t[143..147].copy_from_slice(&ver.to_le_bytes());
         let job = PreparedJob::new(&t);
         let mut sc: [JobScratch; LANES] = std::array::from_fn(|_| JobScratch::from_job(&job));
-        let (mut n, mut best, mut acc) = (0u64, f64::MAX, 0u8);
+        let (mut n, mut best, mut acc) = (0u64, f64::MAX, 0u64);
+        let prefix = [1u8, 2, 3, 4, 5, 6, 7];
+        let batches = 4096 / LANES;
+        let per_iter = batches * LANES;
         for _ in 0..600 {
             let s = Instant::now();
-            for _ in 0..4096 / LANES {
-                let tails: [[u8; 15]; LANES] = std::array::from_fn(|_| {
-                    n += 1;
-                    let mut x = [0u8; 15];
-                    x[7..].copy_from_slice(&n.to_le_bytes());
-                    x
-                });
-                for h in job.hash_tails(&tails, &mut sc) { acc ^= h[31]; }
+            for _ in 0..batches {
+                let nonces: [u64; LANES] = std::array::from_fn(|_| { n += 1; n });
+                for top in job.hash_tails_nonces_top64(&prefix, nonces, &mut sc) {
+                    acc ^= top;
+                }
             }
             best = best.min(s.elapsed().as_secs_f64());
         }
-        println!("v{} {:.1} ns/hash  {:.3} MH/s  ({acc})", if ver == 9 {"2.3"} else {"2.2"}, best / 4096.0 * 1e9, 4096.0 / best / 1e6);
+        println!("v{} (LANES={}) {:.1} ns/hash  {:.3} MH/s  ({acc:x})", if ver == 9 {"2.3"} else {"2.2"}, LANES, best / per_iter as f64 * 1e9, per_iter as f64 / best / 1e6);
     }
 }

@@ -376,6 +376,53 @@ pub(crate) mod hw {
         out
     }
 
+    /// Computes only the top 64 bits (out[24..32]), skipping dead lanes in round 5.
+    #[inline(always)]
+    pub(crate) unsafe fn haraka512_core_top64<S: Simd>(input: [S::V; 4], rc: *const Block128) -> u64 {
+        let [mut s0, mut s1, mut s2, mut s3] = input;
+        for r in 0..3 {
+            let k = rc.add(r * 8);
+            s0 = S::aesenc(s0, S::load(k));
+            s1 = S::aesenc(s1, S::load(k.add(1)));
+            s2 = S::aesenc(s2, S::load(k.add(2)));
+            s3 = S::aesenc(s3, S::load(k.add(3)));
+            s0 = S::aesenc(s0, S::load(k.add(4)));
+            s1 = S::aesenc(s1, S::load(k.add(5)));
+            s2 = S::aesenc(s2, S::load(k.add(6)));
+            s3 = S::aesenc(s3, S::load(k.add(7)));
+
+            let tmp = S::unpacklo32(s0, s1);
+            s0 = S::unpackhi32(s0, s1);
+            s1 = S::unpacklo32(s2, s3);
+            s2 = S::unpackhi32(s2, s3);
+            s3 = S::unpacklo32(s0, s2);
+            s0 = S::unpackhi32(s0, s2);
+            s2 = S::unpackhi32(s1, tmp);
+            s1 = S::unpacklo32(s1, tmp);
+        }
+        let k3 = rc.add(24);
+        s0 = S::aesenc(s0, S::load(k3));
+        s1 = S::aesenc(s1, S::load(k3.add(1)));
+        s2 = S::aesenc(s2, S::load(k3.add(2)));
+        s3 = S::aesenc(s3, S::load(k3.add(3)));
+        s0 = S::aesenc(s0, S::load(k3.add(4)));
+        s1 = S::aesenc(s1, S::load(k3.add(5)));
+        s2 = S::aesenc(s2, S::load(k3.add(6)));
+        s3 = S::aesenc(s3, S::load(k3.add(7)));
+        let tmp = S::unpacklo32(s0, s1);
+        let hi01 = S::unpackhi32(s0, s1);
+        let lo23 = S::unpacklo32(s2, s3);
+        let hi23 = S::unpackhi32(s2, s3);
+        s0 = S::unpackhi32(hi01, hi23);
+        s2 = S::unpackhi32(lo23, tmp);
+
+        let k4 = rc.add(32);
+        s0 = S::aesenc(s0, S::load(k4));
+        s2 = S::aesenc(s2, S::load(k4.add(2)));
+        s0 = S::aesenc(s0, S::load(k4.add(4)));
+        s2 = S::aesenc(s2, S::load(k4.add(6)));
+        S::low(S::xor(S::unpackhi32(s0, s2), input[3]))
+    }
     #[cfg_attr(target_arch = "x86_64", target_feature(enable = "aes"))]
     #[cfg_attr(target_arch = "aarch64", target_feature(enable = "aes"))]
     pub(super) unsafe fn haraka256(input: &[u8; 32]) -> [u8; 32] {

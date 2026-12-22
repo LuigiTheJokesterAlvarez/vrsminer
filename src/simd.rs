@@ -206,3 +206,16 @@ pub(crate) fn available() -> bool {
         false
     }
 }
+
+
+#[inline]
+pub(crate) fn has_avx() -> bool {
+    #[cfg(target_arch = "x86_64")]
+    {
+        std::arch::is_x86_feature_detected!("avx")
+    }
+    #[cfg(not(target_arch = "x86_64"))]
+    {
+        false
+    }
+}

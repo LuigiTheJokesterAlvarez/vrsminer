@@ -273,21 +273,21 @@ fn run_benchmark(cfg: &Config) {
 
         handles.push(thread::spawn(move || {
             let mut scratch = std::array::from_fn::<_, LANES, _>(|_| JobScratch::from_job(&job));
-            let mut tails = [[0u8; 15]; LANES];
-            for tail in &mut tails {
-                tail[5..7].copy_from_slice(&(tid as u16).to_le_bytes());
-            }
+            let mut prefix7 = [0u8; 7];
+            prefix7[5..7].copy_from_slice(&(tid as u16).to_le_bytes());
             let mut nonce: u64 = 0;
 
             while !stop.load(Ordering::Relaxed) {
                 for _ in 0..4096 / LANES {
-                    for tail in &mut tails {
-                        tail[7..15].copy_from_slice(&nonce.to_le_bytes());
-                        nonce = nonce.wrapping_add(1);
-                    }
-                    for hash in job.hash_tails(&tails, &mut scratch) {
-                        if meets_target_fast(&hash, target_top64, &target) {
-                            total_shares.fetch_add(1, Ordering::Relaxed);
+                    let nonces: [u64; LANES] = std::array::from_fn(|l| nonce.wrapping_add(l as u64));
+                    nonce = nonce.wrapping_add(LANES as u64);
+                    let tops = job.hash_tails_nonces_top64(&prefix7, nonces, &mut scratch);
+                    for (l, &h_top) in tops.iter().enumerate() {
+                        if h_top <= target_top64 {
+                            let hash = job.hash_tail15(&make_tail(&prefix7, nonces[l]), &mut scratch[0]);
+                            if meets_target_fast(&hash, target_top64, &target) {
+                                total_shares.fetch_add(1, Ordering::Relaxed);
+                            }
                         }
                     }
                 }
@@ -423,7 +423,6 @@ fn open_gpu(cfg: &Config) -> gpu_worker::Gpu {
     })
 }
 
-#[cfg(feature = "gpu")]
 fn make_tail(prefix: &[u8; 7], nonce: u64) -> [u8; 15] {
     let mut tail = [0u8; 15];
     tail[..7].copy_from_slice(prefix);
@@ -542,7 +541,7 @@ fn run_pool(cfg: &Config, pool_url: &str) {
             let mut local_epoch = 0u64;
             let mut current: Option<ActiveJob> = None;
             let mut scratch: Option<[JobScratch; LANES]> = None;
-            let mut tail15 = [0u8; 15];
+            let mut prefix7 = [0u8; 7];
             let mut nonce: u64 = 0;
             let mut target_top64 = 0u64;
 
@@ -568,8 +567,8 @@ fn run_pool(cfg: &Config, pool_url: &str) {
                         }
                         target_top64 =
                             u64::from_le_bytes(new_stratum.target_le[24..32].try_into().unwrap());
-                        tail15.copy_from_slice(&new_stratum.template[1472..1487]);
-                        tail15[5..7].copy_from_slice(&(tid as u16).to_le_bytes());
+                        prefix7.copy_from_slice(&new_stratum.template[1472..1479]);
+                        prefix7[5..7].copy_from_slice(&(tid as u16).to_le_bytes());
                         // `nonce` is deliberately not reset: the pool can resend the
                         // same work (e.g. on set_target), which would resubmit shares.
                         current = Some(ActiveJob {
@@ -585,15 +584,12 @@ fn run_pool(cfg: &Config, pool_url: &str) {
                 let Some(ref mut sc) = scratch else { continue };
 
                 for _ in 0..1024 / LANES {
-                    let mut tails = [tail15; LANES];
-                    for tail in &mut tails {
-                        tail[7..15].copy_from_slice(&nonce.to_le_bytes());
-                        nonce = nonce.wrapping_add(1);
-                    }
-                    let hashes = aj.prepared.hash_tails(&tails, sc);
-                    for (tail15, hash) in tails.iter().zip(&hashes) {
-                        if meets_target_fast(hash, target_top64, &aj.stratum.target_le) {
-                            submit_if_valid(&aj.stratum, tail15, &submitter, &format!("thread {tid:02}"));
+                    let nonces: [u64; LANES] = std::array::from_fn(|l| nonce.wrapping_add(l as u64));
+                    nonce = nonce.wrapping_add(LANES as u64);
+                    let tops = aj.prepared.hash_tails_nonces_top64(&prefix7, nonces, sc);
+                    for (l, &h_top) in tops.iter().enumerate() {
+                        if h_top <= target_top64 {
+                            submit_if_valid(&aj.stratum, &make_tail(&prefix7, nonces[l]), &submitter, &format!("thread {tid:02}"));
                         }
                     }
                 }
