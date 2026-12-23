@@ -423,6 +423,104 @@ pub(crate) mod hw {
         s2 = S::aesenc(s2, S::load(k4.add(6)));
         S::low(S::xor(S::unpackhi32(s0, s2), input[3]))
     }
+    /// 2-lane interleaved top64 Haraka512 (hides 4-cycle aesenc latency, especially in round 5).
+    #[inline(always)]
+    pub(crate) unsafe fn haraka512_core_top64_2<S: Simd>(
+        in_a: [S::V; 4],
+        rc_a: *const Block128,
+        in_b: [S::V; 4],
+        rc_b: *const Block128,
+    ) -> [u64; 2] {
+        let [mut s0a, mut s1a, mut s2a, mut s3a] = in_a;
+        let [mut s0b, mut s1b, mut s2b, mut s3b] = in_b;
+        for r in 0..3 {
+            let ka = rc_a.add(r * 8);
+            let kb = rc_b.add(r * 8);
+            s0a = S::aesenc(s0a, S::load(ka));
+            s1a = S::aesenc(s1a, S::load(ka.add(1)));
+            s2a = S::aesenc(s2a, S::load(ka.add(2)));
+            s3a = S::aesenc(s3a, S::load(ka.add(3)));
+            s0b = S::aesenc(s0b, S::load(kb));
+            s1b = S::aesenc(s1b, S::load(kb.add(1)));
+            s2b = S::aesenc(s2b, S::load(kb.add(2)));
+            s3b = S::aesenc(s3b, S::load(kb.add(3)));
+
+            s0a = S::aesenc(s0a, S::load(ka.add(4)));
+            s1a = S::aesenc(s1a, S::load(ka.add(5)));
+            s2a = S::aesenc(s2a, S::load(ka.add(6)));
+            s3a = S::aesenc(s3a, S::load(ka.add(7)));
+            s0b = S::aesenc(s0b, S::load(kb.add(4)));
+            s1b = S::aesenc(s1b, S::load(kb.add(5)));
+            s2b = S::aesenc(s2b, S::load(kb.add(6)));
+            s3b = S::aesenc(s3b, S::load(kb.add(7)));
+
+            let tmpa = S::unpacklo32(s0a, s1a);
+            s0a = S::unpackhi32(s0a, s1a);
+            s1a = S::unpacklo32(s2a, s3a);
+            s2a = S::unpackhi32(s2a, s3a);
+            s3a = S::unpacklo32(s0a, s2a);
+            s0a = S::unpackhi32(s0a, s2a);
+            s2a = S::unpackhi32(s1a, tmpa);
+            s1a = S::unpacklo32(s1a, tmpa);
+
+            let tmpb = S::unpacklo32(s0b, s1b);
+            s0b = S::unpackhi32(s0b, s1b);
+            s1b = S::unpacklo32(s2b, s3b);
+            s2b = S::unpackhi32(s2b, s3b);
+            s3b = S::unpacklo32(s0b, s2b);
+            s0b = S::unpackhi32(s0b, s2b);
+            s2b = S::unpackhi32(s1b, tmpb);
+            s1b = S::unpacklo32(s1b, tmpb);
+        }
+        let k3a = rc_a.add(24);
+        let k3b = rc_b.add(24);
+        s0a = S::aesenc(s0a, S::load(k3a));
+        s1a = S::aesenc(s1a, S::load(k3a.add(1)));
+        s2a = S::aesenc(s2a, S::load(k3a.add(2)));
+        s3a = S::aesenc(s3a, S::load(k3a.add(3)));
+        s0b = S::aesenc(s0b, S::load(k3b));
+        s1b = S::aesenc(s1b, S::load(k3b.add(1)));
+        s2b = S::aesenc(s2b, S::load(k3b.add(2)));
+        s3b = S::aesenc(s3b, S::load(k3b.add(3)));
+
+        s0a = S::aesenc(s0a, S::load(k3a.add(4)));
+        s1a = S::aesenc(s1a, S::load(k3a.add(5)));
+        s2a = S::aesenc(s2a, S::load(k3a.add(6)));
+        s3a = S::aesenc(s3a, S::load(k3a.add(7)));
+        s0b = S::aesenc(s0b, S::load(k3b.add(4)));
+        s1b = S::aesenc(s1b, S::load(k3b.add(5)));
+        s2b = S::aesenc(s2b, S::load(k3b.add(6)));
+        s3b = S::aesenc(s3b, S::load(k3b.add(7)));
+
+        let tmpa = S::unpacklo32(s0a, s1a);
+        let hi01a = S::unpackhi32(s0a, s1a);
+        let lo23a = S::unpacklo32(s2a, s3a);
+        let hi23a = S::unpackhi32(s2a, s3a);
+        s0a = S::unpackhi32(hi01a, hi23a);
+        s2a = S::unpackhi32(lo23a, tmpa);
+
+        let tmpb = S::unpacklo32(s0b, s1b);
+        let hi01b = S::unpackhi32(s0b, s1b);
+        let lo23b = S::unpacklo32(s2b, s3b);
+        let hi23b = S::unpackhi32(s2b, s3b);
+        s0b = S::unpackhi32(hi01b, hi23b);
+        s2b = S::unpackhi32(lo23b, tmpb);
+
+        let k4a = rc_a.add(32);
+        let k4b = rc_b.add(32);
+        s0a = S::aesenc(s0a, S::load(k4a));
+        s2a = S::aesenc(s2a, S::load(k4a.add(2)));
+        s0b = S::aesenc(s0b, S::load(k4b));
+        s2b = S::aesenc(s2b, S::load(k4b.add(2)));
+        s0a = S::aesenc(s0a, S::load(k4a.add(4)));
+        s2a = S::aesenc(s2a, S::load(k4a.add(6)));
+        s0b = S::aesenc(s0b, S::load(k4b.add(4)));
+        s2b = S::aesenc(s2b, S::load(k4b.add(6)));
+        [
+            S::low(S::xor(S::unpackhi32(s0a, s2a), in_a[3])),
+            S::low(S::xor(S::unpackhi32(s0b, s2b), in_b[3])),
+        ]
+    }
     #[cfg_attr(target_arch = "x86_64", target_feature(enable = "aes"))]
     #[cfg_attr(target_arch = "aarch64", target_feature(enable = "aes"))]
     pub(super) unsafe fn haraka256(input: &[u8; 32]) -> [u8; 32] {

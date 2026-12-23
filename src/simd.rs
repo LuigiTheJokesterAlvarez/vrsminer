@@ -19,6 +19,7 @@ pub(crate) trait Simd {
     unsafe fn unpacklo32(a: Self::V, b: Self::V) -> Self::V;
     unsafe fn unpackhi32(a: Self::V, b: Self::V) -> Self::V;
     /// `if take_a { a } else { b }` without a branch. `take_a` must be 0 or 1.
+    #[allow(dead_code)]
     unsafe fn select(take_a: u64, a: Self::V, b: Self::V) -> Self::V;
     /// Signed 64-by-32 remainder, truncated to 32 bits.
     ///
@@ -76,6 +77,7 @@ impl Simd for Native {
         core::arch::x86_64::_mm_unpackhi_epi32(a, b)
     }
     #[inline(always)]
+    #[allow(dead_code)]
     unsafe fn select(take_a: u64, a: Self::V, b: Self::V) -> Self::V {
         use core::arch::x86_64::*;
         let m = _mm_set1_epi64x(0u64.wrapping_sub(take_a) as i64);
@@ -168,6 +170,7 @@ impl Simd for Native {
         vreinterpretq_u8_u32(vzip2q_u32(vreinterpretq_u32_u8(a), vreinterpretq_u32_u8(b)))
     }
     #[inline(always)]
+    #[allow(dead_code)]
     unsafe fn select(take_a: u64, a: Self::V, b: Self::V) -> Self::V {
         use core::arch::aarch64::*;
         vbslq_u8(vreinterpretq_u8_u64(vdupq_n_u64(0u64.wrapping_sub(take_a))), a, b)

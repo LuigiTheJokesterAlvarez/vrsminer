@@ -437,6 +437,47 @@ impl PreparedJob {
 
     #[inline(always)]
     #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+    unsafe fn finish_tails_top64_2(
+        &self,
+        t: &[Tail; 2],
+        inter: [u64; 2],
+        scratch: &mut [JobScratch; 2],
+    ) -> [u64; 2] {
+        use crate::simd::{Native as N, Simd};
+
+        let t0 = t[0].t;
+        let b2a = N::set(t0 as u64, ((t0 >> 64) as u64 & 0x00ff_ffff_ffff_ffff) | (inter[0] << 56));
+        let rot0 = inter[0].rotate_right(8);
+        let b3a = N::set(rot0, rot0);
+
+        let t1 = t[1].t;
+        let b2b = N::set(t1 as u64, ((t1 >> 64) as u64 & 0x00ff_ffff_ffff_ffff) | (inter[1] << 56));
+        let rot1 = inter[1].rotate_right(8);
+        let b3b = N::set(rot1, rot1);
+
+        let (s0, s1) = scratch.split_at_mut(1);
+        let (s0, s1) = (&mut s0[0], &mut s1[0]);
+        let off0 = (inter[0] & (VERUS_KEY_MASK >> 4)) as usize;
+        let off1 = (inter[1] & (VERUS_KEY_MASK >> 4)) as usize;
+        let out = crate::haraka::hw::haraka512_core_top64_2::<N>(
+            [t[0].b0, t[0].b1, b2a, b3a],
+            s0.work_key.as_ptr().add(off0),
+            [t[1].b0, t[1].b1, b2b, b3b],
+            s1.work_key.as_ptr().add(off1),
+        );
+        for &idx in &s0.dirty {
+            let idx = usize::from(idx);
+            *s0.work_key.get_unchecked_mut(idx) = *self.base_key.get_unchecked(idx);
+        }
+        for &idx in &s1.dirty {
+            let idx = usize::from(idx);
+            *s1.work_key.get_unchecked_mut(idx) = *self.base_key.get_unchecked(idx);
+        }
+        out
+    }
+
+    #[inline(always)]
+    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
     unsafe fn finish_tail_top64(&self, tail: &Tail, intermediate: u64, scratch: &mut JobScratch) -> u64 {
         use crate::simd::{Native as N, Simd};
 
@@ -647,7 +688,7 @@ impl PreparedJob {
         let key = std::array::from_fn(|l| scratch[l].work_key.as_mut_ptr());
         let dirty = std::array::from_fn(|l| scratch[l].dirty.as_mut_ptr());
         let inter = crate::clhash::hw::core_lanes::<crate::simd::Native, V23, LANES>(key, t[0].b0, t[0].b1, &pbuf, dirty);
-        std::array::from_fn(|l| self.finish_tail_top64(&t[l], inter[l], &mut scratch[l]))
+        self.finish_tails_top64_2(&t, inter, scratch)
     }
 
     #[cfg(target_arch = "x86_64")]
@@ -663,7 +704,7 @@ impl PreparedJob {
         let key = std::array::from_fn(|l| scratch[l].work_key.as_mut_ptr());
         let dirty = std::array::from_fn(|l| scratch[l].dirty.as_mut_ptr());
         let inter = crate::clhash::hw::core_lanes::<crate::simd::Native, V23, LANES>(key, t[0].b0, t[0].b1, &pbuf, dirty);
-        std::array::from_fn(|l| self.finish_tail_top64(&t[l], inter[l], &mut scratch[l]))
+        self.finish_tails_top64_2(&t, inter, scratch)
     }
 
     #[cfg(target_arch = "aarch64")]
@@ -679,6 +720,6 @@ impl PreparedJob {
         let key = std::array::from_fn(|l| scratch[l].work_key.as_mut_ptr());
         let dirty = std::array::from_fn(|l| scratch[l].dirty.as_mut_ptr());
         let inter = crate::clhash::hw::core_lanes::<crate::simd::Native, V23, LANES>(key, t[0].b0, t[0].b1, &pbuf, dirty);
-        std::array::from_fn(|l| self.finish_tail_top64(&t[l], inter[l], &mut scratch[l]))
+        self.finish_tails_top64_2(&t, inter, scratch)
     }
 }
