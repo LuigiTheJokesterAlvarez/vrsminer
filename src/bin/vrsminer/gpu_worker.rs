@@ -6,7 +6,7 @@ use verushash::gpu::{devices, Clmul, GpuBatch, GpuConfig, GpuMiner};
 use verushash::verushash::PreparedJob;
 
 pub const GPU_WORKER_ID: u16 = 0xffff;
-const BATCH_TARGET: Duration = Duration::from_millis(100);
+const BATCH_TARGET: Duration = Duration::from_millis(350);
 
 pub struct Gpu {
     miner: GpuMiner,

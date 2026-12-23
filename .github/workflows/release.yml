@@ -1,9 +1,8 @@
-name: Release by Commit
+name: Release VRSMiner
 
 on:
   push:
     branches: [main, master]
-    # Uncomment to skip creating a release on docs-only commits:
     # paths-ignore:
     #   - "**.md"
   workflow_dispatch:
@@ -16,7 +15,7 @@ env:
 
 jobs:
   build:
-    name: Build (${{ matrix.os }})
+    name: Build (${{ matrix.target }})
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -26,6 +25,8 @@ jobs:
             target: windows-x86_64
           - os: ubuntu-latest
             target: linux-x86_64
+          - os: ubuntu-24.04-arm
+            target: linux-arm64
 
     steps:
       - name: Checkout
@@ -65,7 +66,7 @@ jobs:
           path: dist/*
 
   release:
-    name: Publish Commit Release
+    name: Publish Daily Build
     needs: build
     runs-on: ubuntu-latest
 
@@ -73,12 +74,15 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v6
 
-      - name: Set commit metadata
+      - name: Set build metadata
         id: meta
         run: |
           short_sha="${GITHUB_SHA::7}"
+          build_date="$(TZ='America/Santiago' date +'%d-%m-%y')"
           subject="$(git log -1 --pretty=%s)"
           echo "short_sha=$short_sha" >> "$GITHUB_OUTPUT"
+          echo "tag=build-$build_date" >> "$GITHUB_OUTPUT"
+          echo "title=VRSMiner build $build_date" >> "$GITHUB_OUTPUT"
           {
             echo "subject<<EOF"
             echo "$subject"
@@ -96,14 +100,18 @@ jobs:
         working-directory: dist
         run: sha256sum * > SHA256SUMS.txt
 
+      - name: Update daily tag
+        run: |
+          git tag -f "${{ steps.meta.outputs.tag }}" "${{ github.sha }}"
+          git push -f origin "refs/tags/${{ steps.meta.outputs.tag }}"
+
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v3
         with:
-          tag_name: ${{ steps.meta.outputs.short_sha }}
-          target_commitish: ${{ github.sha }}
-          name: ${{ steps.meta.outputs.short_sha }}
+          tag_name: ${{ steps.meta.outputs.tag }}
+          name: ${{ steps.meta.outputs.title }}
           body: |
-            Automated build for commit `${{ github.sha }}`:
+            Automated build for commit `${{ github.sha }}` (`${{ steps.meta.outputs.short_sha }}`):
             > ${{ steps.meta.outputs.subject }}
           generate_release_notes: true
           fail_on_unmatched_files: true
