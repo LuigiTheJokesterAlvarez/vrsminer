@@ -432,6 +432,30 @@ pub(crate) mod hw {
         S::reduce64(acc, &Block128(REDUCTION_POLY_TABLE))
     }
 
+    #[inline(always)]
+    unsafe fn rem_f64_inv(n: i64, ud: i64, inv: f64) -> u32 {
+        let q0 = ((n as f64) * inv).to_int_unchecked::<i64>();
+        let r = n.wrapping_sub(q0.wrapping_mul(ud));
+        let s = n >> 63;
+        let mut a = (r ^ s).wrapping_sub(s);
+        if a < 0 {
+            a += ud;
+        } else if a >= ud {
+            a -= ud;
+        }
+        ((a ^ s).wrapping_sub(s)) as u32
+    }
+
+    #[inline(always)]
+    unsafe fn rem_fast<S: Simd>(n: i64, d: i32) -> u32 {
+        let ud = (d as i64).abs();
+        if ud >= 65536 {
+            rem_f64_inv(n, ud, 1.0_f64 / (ud as f64))
+        } else {
+            S::rem(n, d)
+        }
+    }
+
     /// One of the 32 CLHash iterations.
     #[inline(always)]
     unsafe fn step<S: Simd, const V23: bool, const TRACK: bool>(
@@ -505,7 +529,7 @@ pub(crate) mod hw {
                 let divisor = (selector as u32) as i32;
                 acc = S::xor(S::xor(temp1, temp2), acc);
                 let dividend = S::low(acc) as i64;
-                let modulo = S::set(u64::from(S::rem(dividend, divisor)), 0);
+                let modulo = S::set(u64::from(rem_fast::<S>(dividend, divisor)), 0);
                 acc = S::xor(modulo, acc);
                 let tempa2 = S::xor(S::mulhrs(acc, temp1), temp1);
                 let bit = dividend as u64 & 1;
@@ -576,39 +600,65 @@ pub(crate) mod hw {
                 S::store(key.add(prand_idx), tempa4);
             }
             0x18 => {
-                let mut rounds = selector >> 61;
-                let mut rc_idx = prand_idx;
-                let mut onekey;
-                loop {
-                    if (selector & (0x1000_0000u64 << rounds)) != 0 {
-                        onekey = S::load(key.add(rc_idx));
-                        rc_idx += 1;
-                        let temp2 = *pbuf_copy.get_unchecked(if (rounds & 1) != 0 {
-                            pbuf_idx
-                        } else {
-                            pbuf_alt_idx
-                        });
-                        onekey = S::xor(onekey, temp2);
-                        let divisor = (selector as u32) as i32;
-                        let dividend = S::low(onekey) as i64;
-                        let modulo = S::set(u64::from(S::rem(dividend, divisor)), 0);
-                        acc = S::xor(modulo, acc);
-                    } else {
-                        onekey = S::load(key.add(rc_idx));
-                        rc_idx += 1;
-                        let temp2 = *pbuf_copy.get_unchecked(if (rounds & 1) != 0 {
-                            pbuf_alt_idx
-                        } else {
-                            pbuf_idx
-                        });
-                        let add1 = S::xor(onekey, temp2);
-                        onekey = S::clmul_self(add1);
-                        acc = S::xor(S::mulhrs(acc, onekey), acc);
+                let mut onekey = S::set(0, 0);
+                let divisor = (selector as u32) as i32;
+                let ud = (divisor as i64).abs();
+                if ud >= 65536 {
+                    let inv = 1.0_f64 / (ud as f64);
+                    let p = [
+                        *pbuf_copy.get_unchecked(pbuf_idx),
+                        *pbuf_copy.get_unchecked(pbuf_alt_idx),
+                    ];
+                    macro_rules! run18 {
+                        ($($r:literal)*) => {{
+                            let mut rc = key.add(prand_idx);
+                            $(
+                                let bit = (selector >> (28 + $r)) & 1;
+                                let k_r = S::load(rc);
+                                rc = rc.add(1);
+                                let op1 = S::xor(k_r, p[(($r ^ 1) & 1) as usize]);
+                                let rem = rem_f64_inv(S::low(op1) as i64, ud, inv);
+                                let acc1 = S::xor(acc, S::set(u64::from(rem), 0));
+                                let op0 = S::xor(k_r, p[($r & 1) as usize]);
+                                let clm = S::clmul_self(op0);
+                                let acc0 = S::xor(S::mulhrs(acc, clm), acc);
+                                acc = S::select(bit, acc1, acc0);
+                                onekey = S::select(bit, op1, clm);
+                            )*
+                            let _ = rc;
+                        }};
                     }
-                    if rounds == 0 {
-                        break;
+                    match selector >> 61 {
+                        0 => run18!(0u64),
+                        1 => run18!(1u64 0u64),
+                        2 => run18!(2u64 1u64 0u64),
+                        3 => run18!(3u64 2u64 1u64 0u64),
+                        4 => run18!(4u64 3u64 2u64 1u64 0u64),
+                        5 => run18!(5u64 4u64 3u64 2u64 1u64 0u64),
+                        6 => run18!(6u64 5u64 4u64 3u64 2u64 1u64 0u64),
+                        _ => run18!(7u64 6u64 5u64 4u64 3u64 2u64 1u64 0u64),
                     }
-                    rounds -= 1;
+                } else {
+                    let mut rounds = selector >> 61;
+                    let mut rc_idx = prand_idx;
+                    loop {
+                        if (selector & (0x1000_0000u64 << rounds)) != 0 {
+                            onekey = S::load(key.add(rc_idx));
+                            rc_idx += 1;
+                            let temp2 = *pbuf_copy.get_unchecked(if (rounds & 1) != 0 { pbuf_idx } else { pbuf_alt_idx });
+                            onekey = S::xor(onekey, temp2);
+                            let modulo = S::set(u64::from(S::rem(S::low(onekey) as i64, divisor)), 0);
+                            acc = S::xor(modulo, acc);
+                        } else {
+                            onekey = S::load(key.add(rc_idx));
+                            rc_idx += 1;
+                            let temp2 = *pbuf_copy.get_unchecked(if (rounds & 1) != 0 { pbuf_alt_idx } else { pbuf_idx });
+                            onekey = S::clmul_self(S::xor(onekey, temp2));
+                            acc = S::xor(S::mulhrs(acc, onekey), acc);
+                        }
+                        if rounds == 0 { break; }
+                        rounds -= 1;
+                    }
                 }
                 let tempa3 = S::load(key.add(prandex_idx));
                 let tempa4 = S::xor(tempa3, acc);
