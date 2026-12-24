@@ -12,11 +12,11 @@ Standalone Rust implementation of **VerusHash 2.2 and 2.3** with a hardware-acce
 
 Measured on **VerusHash 2.3** (`--version 2.3`):
 
-| Setup | Sustained Avg | 1s Peak Tick | Notes |
+| Setup | Sustained Avg | Peak 1s Tick | Notes |
 |---|---|---|---|
-| **AMD Radeon RX 580 2048SP** (`gfx803`, GPU only) | **6.12 MH/s** | **9.66 MH/s** | Default settings (`lanes=163840`, `wg=256`, `recompute`, `fast`, `mul`) |
-| **8 CPU cores** (CPU only) | **13.80 MH/s**| `--threads 8` |
-| **RX 580 2048SP + 8 CPU cores** (combined) | **17.75 MH/s** | **21.35 MH/s** | `--gpu --threads 8 --gpu-lanes 131072` (GPU peak tick **9.74 MH/s**) (Currently unchecked in the last commit, this is from the before-last commit) |
+| **AMD Radeon RX 580 2048SP** (`gfx803`, GPU only) | **6.12 MH/s** | **6.18 MH/s** | Default settings (`lanes=163840`, `wg=256`, `recompute`, `fast`, `mul`) |
+| **8 CPU cores** (CPU only) | **13.80 MH/s** | **14.37 MH/s** | `--threads 8` |
+| **RX 580 2048SP + 8 CPU cores** (combined) | **19.27 MH/s** | **20.45 MH/s** | `--gpu --threads 8 --gpu-lanes 131072` (GPU stays at 5.6–6.2 MH/s under full CPU load) |
 
 Kernel statistics reported on RX 580 2048SP via `VK_KHR_pipeline_executable_properties`:
 `VGPR=80`, `SGPR=58`, `LDS=21152 B`, `scratch=0 B` (**3 waves/SIMD**, zero register spills).

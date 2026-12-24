@@ -13,6 +13,28 @@ use verushash::hash2b2;
 use verushash::verushash::{
     JobScratch, PreparedJob, LANES, SOLUTION_VERUSHHASH_V2_2, SOLUTION_VERUSHHASH_V2_3,
 };
+use crossterm::event::{self, Event, KeyCode, KeyEventKind};
+use crossterm::terminal;
+use std::io::IsTerminal;
+
+struct RawModeGuard {
+    active: bool,
+}
+
+impl RawModeGuard {
+    fn enable_if_tty() -> Self {
+        let active = std::io::stdin().is_terminal() && terminal::enable_raw_mode().is_ok();
+        Self { active }
+    }
+}
+
+impl Drop for RawModeGuard {
+    fn drop(&mut self) {
+        if self.active {
+            let _ = terminal::disable_raw_mode();
+        }
+    }
+}
 
 #[inline]
 fn meets_target(hash_le: &[u8; 32], target_le: &[u8; 32]) -> bool {
@@ -531,6 +553,7 @@ fn run_pool(cfg: &Config, pool_url: &str) {
     let accepted = Arc::new(AtomicU64::new(0));
     let rejected = Arc::new(AtomicU64::new(0));
 
+    
     for tid in 0..cfg.threads {
         let active_job = Arc::clone(&active_job);
         let job_epoch = Arc::clone(&job_epoch);
@@ -609,8 +632,12 @@ fn run_pool(cfg: &Config, pool_url: &str) {
         });
     }
 
+    let started_at = Instant::now();
     let mut last_hashes = 0u64;
-    let mut last_report = Instant::now();
+    let mut last_report = started_at;
+
+    let _raw_guard = RawModeGuard::enable_if_tty();
+    let eol = if _raw_guard.active { "\r\n" } else { "\n" };
     loop {
         match client.events.recv_timeout(Duration::from_secs(5)) {
             Ok(StratumEvent::NewJob(sjob)) => {
@@ -642,24 +669,32 @@ fn run_pool(cfg: &Config, pool_url: &str) {
                 }
             }
             Ok(StratumEvent::Disconnected(msg)) => {
+                if _raw_guard.active {
+                    let _ = terminal::disable_raw_mode();
+                }
                 eprintln!("[stratum] disconnected: {msg}");
                 std::process::exit(1);
             }
             Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
             Err(_) => break,
         }
-
-        if last_report.elapsed() >= Duration::from_secs(10) {
-            let cur = total_hashes.load(Ordering::Relaxed);
-            let dt = last_report.elapsed().as_secs_f64();
-            println!(
-                "[stats] {:.2} MH/s | accepted={} | rejected={}",
-                (cur - last_hashes) as f64 / dt / 1_000_000.0,
-                accepted.load(Ordering::Relaxed),
-                rejected.load(Ordering::Relaxed)
-            );
-            last_hashes = cur;
-            last_report = Instant::now();
+        if event::poll(Duration::from_millis(0)).unwrap_or(false) {
+            if let Ok(Event::Key(key)) = event::read() {
+                if key.kind == KeyEventKind::Press && key.code == KeyCode::Char('s') {
+                    let cur = total_hashes.load(Ordering::Relaxed);
+                    let elapsed = started_at.elapsed().as_secs_f64();
+                    let avg_rate = if elapsed > 1e-6 {
+                        cur as f64 / elapsed / 1_000_000.0
+                    } else {
+                        0.0
+                    };
+                    print!(
+                        "[stats] {avg_rate:.2} MH/S (avg) | {cur} hashes made | accepted shares={} | rejected shares = {}{eol}",
+                        accepted.load(Ordering::Relaxed),
+                        rejected.load(Ordering::Relaxed)
+                    );
+                }
+            }
         }
     }
 }

@@ -42,20 +42,20 @@ impl Gpu {
 
     pub fn mine_pipelined(&mut self, nonce: u64, target_top64: u64) -> Result<(u64, Option<GpuBatch>), String> {
         let queued = self.dispatches as u64 * self.miner.lanes() as u64;
-        let now = Instant::now();
         let prev = self.miner.mine_pipelined(nonce, self.dispatches, target_top64)?;
+        let done_at = Instant::now();
         if let (Some(ref b), Some(t0)) = (&prev, self.last_submit) {
-            self.adapt(b.hashes, now.duration_since(t0));
+            self.adapt(b.hashes, done_at.duration_since(t0));
         }
-        self.last_submit = Some(now);
+        self.last_submit = Some(done_at);
         Ok((queued, prev))
     }
 
     fn adapt(&mut self, hashes: u64, elapsed: Duration) {
         if hashes != 0 {
-            let scale = BATCH_TARGET.as_secs_f64() / elapsed.as_secs_f64().max(1e-6);
-            let next = (self.dispatches as f64 * scale.min(2.0)) as u32;
-            self.dispatches = next.clamp(1, 4096);
+            let rate = hashes as f64 / elapsed.as_secs_f64().max(1e-6);
+            let want = (rate * BATCH_TARGET.as_secs_f64() / self.miner.lanes() as f64).round() as u32;
+            self.dispatches = want.clamp(1, 4096);
         }
     }
 
