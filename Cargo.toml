@@ -15,6 +15,7 @@ strip = "symbols"
 [dependencies]
 # Loads vulkan-1.dll / libvulkan.so at run time: no SDK needed to build.
 ash = { version = "0.38", default-features = false, features = ["loaded", "std"], optional = true }
+crossterm = "0.29.0"
 
 [features]
 default = ["gpu"]
