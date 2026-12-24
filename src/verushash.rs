@@ -371,7 +371,7 @@ impl PreparedJob {
 
     #[inline(always)]
     #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
-    unsafe fn load_tail(&self, tail15: &[u8; 15]) -> Tail {
+    unsafe fn load_tail(&self, tail15: &[u8; 15]) -> Tail { unsafe {
         use crate::simd::{Native as N, Simd};
 
         let mut t = [self.midstate[0]; 16];
@@ -388,11 +388,11 @@ impl PreparedJob {
             t,
             pbuf: [N::xor(b0, b2), N::xor(b1, b3), b2, b3],
         }
-    }
+    }}
 
     #[inline(always)]
     #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
-    unsafe fn load_tail_nonce(&self, prefix_lo64: u64, nonce: u64) -> Tail {
+    unsafe fn load_tail_nonce(&self, prefix_lo64: u64, nonce: u64) -> Tail { unsafe {
         use crate::simd::{Native as N, Simd};
 
         let t_lo = prefix_lo64 | (nonce << 56);
@@ -409,11 +409,11 @@ impl PreparedJob {
             t,
             pbuf: [N::xor(b0, b2), N::xor(b1, b3), b2, b3],
         }
-    }
+    }}
 
     #[inline(always)]
     #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
-    unsafe fn finish_tail(&self, tail: &Tail, intermediate: u64, scratch: &mut JobScratch) -> [u8; 32] {
+    unsafe fn finish_tail(&self, tail: &Tail, intermediate: u64, scratch: &mut JobScratch) -> [u8; 32] { unsafe {
         use crate::simd::{Native as N, Simd};
 
         let t = tail.t;
@@ -433,7 +433,7 @@ impl PreparedJob {
             *scratch.work_key.get_unchecked_mut(idx) = *self.base_key.get_unchecked(idx);
         }
         out
-    }
+    }}
 
     #[inline(always)]
     #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
@@ -442,7 +442,7 @@ impl PreparedJob {
         t: &[Tail; 2],
         inter: [u64; 2],
         scratch: &mut [JobScratch; 2],
-    ) -> [u64; 2] {
+    ) -> [u64; 2] { unsafe {
         use crate::simd::{Native as N, Simd};
 
         let t0 = t[0].t;
@@ -474,11 +474,12 @@ impl PreparedJob {
             *s1.work_key.get_unchecked_mut(idx) = *self.base_key.get_unchecked(idx);
         }
         out
-    }
+    }}
 
     #[inline(always)]
     #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
-    unsafe fn finish_tail_top64(&self, tail: &Tail, intermediate: u64, scratch: &mut JobScratch) -> u64 {
+    #[allow(dead_code)]
+    unsafe fn finish_tail_top64(&self, tail: &Tail, intermediate: u64, scratch: &mut JobScratch) -> u64 { unsafe {
         use crate::simd::{Native as N, Simd};
 
         let t = tail.t;
@@ -498,7 +499,7 @@ impl PreparedJob {
             *scratch.work_key.get_unchecked_mut(idx) = *self.base_key.get_unchecked(idx);
         }
         top64
-    }
+    }}
 
     #[cfg(target_arch = "x86_64")]
     #[target_feature(enable = "aes,pclmulqdq,ssse3")]
@@ -506,7 +507,7 @@ impl PreparedJob {
         &self,
         tail15: &[u8; 15],
         scratch: &mut JobScratch,
-    ) -> [u8; 32] {
+    ) -> [u8; 32] { unsafe {
         let tail = self.load_tail(tail15);
         let intermediate = crate::clhash::hw::core::<crate::simd::Native, V23, true>(
             scratch.work_key.as_mut_ptr(),
@@ -516,7 +517,7 @@ impl PreparedJob {
             scratch.dirty.as_mut_ptr(),
         );
         self.finish_tail(&tail, intermediate, scratch)
-    }
+    }}
 
     #[cfg(target_arch = "x86_64")]
     #[target_feature(enable = "avx,aes,pclmulqdq,ssse3")]
@@ -524,7 +525,7 @@ impl PreparedJob {
         &self,
         tail15: &[u8; 15],
         scratch: &mut JobScratch,
-    ) -> [u8; 32] {
+    ) -> [u8; 32] { unsafe {
         let tail = self.load_tail(tail15);
         let intermediate = crate::clhash::hw::core::<crate::simd::Native, V23, true>(
             scratch.work_key.as_mut_ptr(),
@@ -534,7 +535,7 @@ impl PreparedJob {
             scratch.dirty.as_mut_ptr(),
         );
         self.finish_tail(&tail, intermediate, scratch)
-    }
+    }}
 
     #[cfg(target_arch = "aarch64")]
     #[target_feature(enable = "aes")]
@@ -636,14 +637,14 @@ impl PreparedJob {
         &self,
         tails: &[[u8; 15]; LANES],
         scratch: &mut [JobScratch; LANES],
-    ) -> [[u8; 32]; LANES] {
+    ) -> [[u8; 32]; LANES] { unsafe {
         let t: [Tail; LANES] = std::array::from_fn(|l| self.load_tail(&tails[l]));
         let pbuf = std::array::from_fn(|l| t[l].pbuf);
         let key = std::array::from_fn(|l| scratch[l].work_key.as_mut_ptr());
         let dirty = std::array::from_fn(|l| scratch[l].dirty.as_mut_ptr());
         let inter = crate::clhash::hw::core_lanes::<crate::simd::Native, V23, LANES>(key, t[0].b0, t[0].b1, &pbuf, dirty);
         std::array::from_fn(|l| self.finish_tail(&t[l], inter[l], &mut scratch[l]))
-    }
+    }}
 
     #[cfg(target_arch = "x86_64")]
     #[target_feature(enable = "avx,aes,pclmulqdq,ssse3")]
@@ -651,14 +652,14 @@ impl PreparedJob {
         &self,
         tails: &[[u8; 15]; LANES],
         scratch: &mut [JobScratch; LANES],
-    ) -> [[u8; 32]; LANES] {
+    ) -> [[u8; 32]; LANES] { unsafe {
         let t: [Tail; LANES] = std::array::from_fn(|l| self.load_tail(&tails[l]));
         let pbuf = std::array::from_fn(|l| t[l].pbuf);
         let key = std::array::from_fn(|l| scratch[l].work_key.as_mut_ptr());
         let dirty = std::array::from_fn(|l| scratch[l].dirty.as_mut_ptr());
         let inter = crate::clhash::hw::core_lanes::<crate::simd::Native, V23, LANES>(key, t[0].b0, t[0].b1, &pbuf, dirty);
         std::array::from_fn(|l| self.finish_tail(&t[l], inter[l], &mut scratch[l]))
-    }
+    }}
 
     #[cfg(target_arch = "aarch64")]
     #[target_feature(enable = "aes")]
@@ -682,14 +683,14 @@ impl PreparedJob {
         prefix_lo64: u64,
         nonces: [u64; LANES],
         scratch: &mut [JobScratch; LANES],
-    ) -> [u64; LANES] {
+    ) -> [u64; LANES] { unsafe {
         let t: [Tail; LANES] = std::array::from_fn(|l| self.load_tail_nonce(prefix_lo64, nonces[l]));
         let pbuf = std::array::from_fn(|l| t[l].pbuf);
         let key = std::array::from_fn(|l| scratch[l].work_key.as_mut_ptr());
         let dirty = std::array::from_fn(|l| scratch[l].dirty.as_mut_ptr());
         let inter = crate::clhash::hw::core_lanes::<crate::simd::Native, V23, LANES>(key, t[0].b0, t[0].b1, &pbuf, dirty);
         self.finish_tails_top64_2(&t, inter, scratch)
-    }
+    }}
 
     #[cfg(target_arch = "x86_64")]
     #[target_feature(enable = "avx,aes,pclmulqdq,ssse3")]
@@ -698,14 +699,14 @@ impl PreparedJob {
         prefix_lo64: u64,
         nonces: [u64; LANES],
         scratch: &mut [JobScratch; LANES],
-    ) -> [u64; LANES] {
+    ) -> [u64; LANES] { unsafe {
         let t: [Tail; LANES] = std::array::from_fn(|l| self.load_tail_nonce(prefix_lo64, nonces[l]));
         let pbuf = std::array::from_fn(|l| t[l].pbuf);
         let key = std::array::from_fn(|l| scratch[l].work_key.as_mut_ptr());
         let dirty = std::array::from_fn(|l| scratch[l].dirty.as_mut_ptr());
         let inter = crate::clhash::hw::core_lanes::<crate::simd::Native, V23, LANES>(key, t[0].b0, t[0].b1, &pbuf, dirty);
         self.finish_tails_top64_2(&t, inter, scratch)
-    }
+    }}
 
     #[cfg(target_arch = "aarch64")]
     #[target_feature(enable = "aes")]

@@ -390,17 +390,17 @@ pub(crate) mod hw {
     use crate::simd::{Native, Simd};
 
     #[inline(always)]
-    unsafe fn aes2<S: Simd>(s0: &mut S::V, s1: &mut S::V, k: *const Block128) {
+    unsafe fn aes2<S: Simd>(s0: &mut S::V, s1: &mut S::V, k: *const Block128) { unsafe {
         *s0 = S::aesenc(*s0, S::load(k));
         *s1 = S::aesenc(*s1, S::load(k.add(1)));
         *s0 = S::aesenc(*s0, S::load(k.add(2)));
         *s1 = S::aesenc(*s1, S::load(k.add(3)));
-    }
+    }}
 
     #[inline(always)]
-    unsafe fn mix2<S: Simd>(s0: &mut S::V, s1: &mut S::V) {
+    unsafe fn mix2<S: Simd>(s0: &mut S::V, s1: &mut S::V) { unsafe {
         (*s0, *s1) = (S::unpacklo32(*s0, *s1), S::unpackhi32(*s0, *s1));
-    }
+    }}
 
     /// `key` must point to `VERUS_KEY_BLOCKS` blocks. When `TRACK` is set,
     /// `dirty` must point to 64 slots that receive every modified index.
@@ -411,7 +411,7 @@ pub(crate) mod hw {
         b1: S::V,
         pbuf_copy: [S::V; 4],
         dirty: *mut u16,
-    ) -> u64 {
+    ) -> u64 { unsafe {
         const { assert!(KEY_BLOCK_MASK + 40 <= VERUS_KEY_BLOCKS) };
         let mut acc = S::load(key.add(KEY_BLOCK_MASK + 2));
         let b0_xor_b1 = S::xor(b0, b1);
@@ -423,17 +423,17 @@ pub(crate) mod hw {
         }
 
         finish::<S>(acc)
-    }
+    }}
 
     #[inline(always)]
-    unsafe fn finish<S: Simd>(acc: S::V) -> u64 {
+    unsafe fn finish<S: Simd>(acc: S::V) -> u64 { unsafe {
         // Length hash: clmul(64, 1024) == 1 << 16.
         let acc = S::xor(acc, S::set(1 << 16, 0));
         S::reduce64(acc, &Block128(REDUCTION_POLY_TABLE))
-    }
+    }}
 
     #[inline(always)]
-    unsafe fn rem_f64_inv(n: i64, ud: i64, inv: f64) -> u32 {
+    unsafe fn rem_f64_inv(n: i64, ud: i64, inv: f64) -> u32 { unsafe {
         let q0 = ((n as f64) * inv).to_int_unchecked::<i64>();
         let r = n.wrapping_sub(q0.wrapping_mul(ud));
         let s = n >> 63;
@@ -444,17 +444,17 @@ pub(crate) mod hw {
             a -= ud;
         }
         ((a ^ s).wrapping_sub(s)) as u32
-    }
+    }}
 
     #[inline(always)]
-    unsafe fn rem_fast<S: Simd>(n: i64, d: i32) -> u32 {
+    unsafe fn rem_fast<S: Simd>(n: i64, d: i32) -> u32 { unsafe {
         let ud = (d as i64).abs();
         if ud >= 65536 {
             rem_f64_inv(n, ud, 1.0_f64 / (ud as f64))
         } else {
             S::rem(n, d)
         }
-    }
+    }}
 
     /// One of the 32 CLHash iterations.
     #[inline(always)]
@@ -467,7 +467,7 @@ pub(crate) mod hw {
         state: &mut S::V,
         i: u64,
         dirty: *mut u16,
-    ) {
+    ) { unsafe {
         let mut acc = *state;
         let selector = S::low(acc);
         let prand_idx = ((selector >> 5) as usize) & KEY_BLOCK_MASK;
@@ -583,7 +583,8 @@ pub(crate) mod hw {
                         let _ = (rc, off);
                     }};
                 }
-                match selector >> 61 {
+                #[allow(unused_assignments)]
+                    match selector >> 61 {
                     0 => run!(0u64),
                     1 => run!(1u64 0u64),
                     2 => run!(2u64 1u64 0u64),
@@ -600,7 +601,7 @@ pub(crate) mod hw {
                 S::store(key.add(prand_idx), tempa4);
             }
             0x18 => {
-                let mut onekey = S::set(0, 0);
+                #[allow(unused_assignments)] let mut onekey = S::set(0, 0);
                 let divisor = (selector as u32) as i32;
                 let ud = (divisor as i64).abs();
                 if ud >= 65536 {
@@ -609,6 +610,7 @@ pub(crate) mod hw {
                         *pbuf_copy.get_unchecked(pbuf_idx),
                         *pbuf_copy.get_unchecked(pbuf_alt_idx),
                     ];
+                    #[allow(unused_assignments)]
                     macro_rules! run18 {
                         ($($r:literal)*) => {{
                             let mut rc = key.add(prand_idx);
@@ -628,6 +630,7 @@ pub(crate) mod hw {
                             let _ = rc;
                         }};
                     }
+                    #[allow(unused_assignments)]
                     match selector >> 61 {
                         0 => run18!(0u64),
                         1 => run18!(1u64 0u64),
@@ -698,7 +701,7 @@ pub(crate) mod hw {
             acc = S::xor(acc, S::xor(x, clq));
         }
         *state = acc;
-    }
+    }}
 
     /// `L` independent tracked CLHashes, interleaved so the CPU can overlap them.
     #[inline(always)]
@@ -708,7 +711,7 @@ pub(crate) mod hw {
         b1: S::V,
         pbuf: &[[S::V; 4]; L],
         dirty: [*mut u16; L],
-    ) -> [u64; L] {
+    ) -> [u64; L] { unsafe {
         let mut acc: [S::V; L] =
             core::array::from_fn(|l| S::load(key[l].add(KEY_BLOCK_MASK + 2)));
         let b0_xor_b1 = S::xor(b0, b1);
@@ -720,21 +723,21 @@ pub(crate) mod hw {
             }
         }
         core::array::from_fn(|l| finish::<S>(acc[l]))
-    }
+    }}
 
     #[target_feature(enable = "aes")]
     #[cfg_attr(target_arch = "x86_64", target_feature(enable = "pclmulqdq,ssse3"))]
     pub(super) unsafe fn untracked<const V23: bool>(
         key: &mut [Block128; VERUS_KEY_BLOCKS],
         buf: &[Block128; 4],
-    ) -> u64 {
+    ) -> u64 { unsafe {
         let b0 = Native::load(&buf[0]);
         let b1 = Native::load(&buf[1]);
         let b2 = Native::load(&buf[2]);
         let b3 = Native::load(&buf[3]);
         let pbuf = [Native::xor(b0, b2), Native::xor(b1, b3), b2, b3];
         core::<Native, V23, false>(key.as_mut_ptr(), b0, b1, pbuf, core::ptr::null_mut())
-    }
+    }}
 }
 #[inline]
 pub fn verusclhash(key: &mut [Block128; VERUS_KEY_BLOCKS], buf: &State64, v2_3: bool) -> u64 {

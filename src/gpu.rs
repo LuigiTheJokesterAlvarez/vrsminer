@@ -96,7 +96,7 @@ pub struct GpuMiner {
     lanes: u32,
     workgroup: u32,
     push: [u32; PUSH_WORDS],
-    gen: u32,
+    r#gen: u32,
     v2_3: bool,
     ready: bool,
     need_transfer_barrier: bool,
@@ -112,7 +112,7 @@ fn as_bytes(words: &[u32; PUSH_WORDS]) -> &[u8] {
     unsafe { std::slice::from_raw_parts(words.as_ptr().cast::<u8>(), PUSH_BYTES as usize) }
 }
 
-unsafe fn create_instance() -> Result<(ash::Entry, ash::Instance), String> {
+unsafe fn create_instance() -> Result<(ash::Entry, ash::Instance), String> { unsafe {
     let entry = ash::Entry::load().map_err(err("cannot load the Vulkan loader"))?;
     let app = vk::ApplicationInfo::default().api_version(vk::API_VERSION_1_1);
     let info = vk::InstanceCreateInfo::default().application_info(&app);
@@ -120,13 +120,13 @@ unsafe fn create_instance() -> Result<(ash::Entry, ash::Instance), String> {
         .create_instance(&info, None)
         .map_err(err("vkCreateInstance"))?;
     Ok((entry, instance))
-}
+}}
 
-unsafe fn device_name(instance: &ash::Instance, pd: vk::PhysicalDevice) -> (String, vk::PhysicalDeviceType) {
+unsafe fn device_name(instance: &ash::Instance, pd: vk::PhysicalDevice) -> (String, vk::PhysicalDeviceType) { unsafe {
     let p = instance.get_physical_device_properties(pd);
     let name = CStr::from_ptr(p.device_name.as_ptr()).to_string_lossy();
     (name.into_owned(), p.device_type)
-}
+}}
 
 pub fn devices() -> Result<Vec<String>, String> {
     unsafe {
@@ -159,7 +159,7 @@ unsafe fn read_pipeline_stats(
     instance: &ash::Instance,
     device: &ash::Device,
     pipe: vk::Pipeline,
-) -> String {
+) -> String { unsafe {
     let ext = ash::khr::pipeline_executable_properties::Device::new(instance, device);
     let info = vk::PipelineInfoKHR::default().pipeline(pipe);
     let Ok(execs) = ext.get_pipeline_executable_properties(&info) else { return String::new(); };
@@ -182,12 +182,12 @@ unsafe fn read_pipeline_stats(
         }
     }
     parts.join(" ")
-}
+}}
 
 impl GpuMiner {
     pub fn new(cfg: GpuConfig) -> Result<Self, String> { unsafe { Self::create(cfg) } }
 
-    unsafe fn create(cfg: GpuConfig) -> Result<Self, String> {
+    unsafe fn create(cfg: GpuConfig) -> Result<Self, String> { unsafe {
         let (entry, instance) = create_instance()?;
         let all = instance
             .enumerate_physical_devices()
@@ -365,17 +365,17 @@ impl GpuMiner {
         let mut gpu = Self {
             _entry: entry, instance, device, queue, set_layout, layout, pipelines, desc_pool, cmd_pool,
             slots, next_slot: 0, tables, job_key, patch_tag, patch_val, staging, name, lanes, workgroup,
-            push: [0; PUSH_WORDS], gen: 1, v2_3: false, ready: false, need_transfer_barrier: true, stats,
+            push: [0; PUSH_WORDS], r#gen: 1, v2_3: false, ready: false, need_transfer_barrier: true, stats,
         };
         gpu.upload_tables_and_clear_tags()?;
         Ok(gpu)
-    }
+    }}
 
     pub fn name(&self) -> &str { &self.name }
     pub fn lanes(&self) -> u32 { self.lanes }
     pub fn stats(&self) -> &str { &self.stats }
 
-    unsafe fn wait_slot(&mut self, idx: usize) -> Result<Option<GpuBatch>, String> {
+    unsafe fn wait_slot(&mut self, idx: usize) -> Result<Option<GpuBatch>, String> { unsafe {
         let slot = &mut self.slots[idx];
         if !slot.in_flight { return Ok(None); }
         let d = &self.device;
@@ -386,7 +386,7 @@ impl GpuMiner {
         let found = slot.results.ptr.add(16).cast::<u64>();
         let candidates = (0..count.min(MAX_FOUND)).map(|i| found.add(i).read()).collect();
         Ok(Some(GpuBatch { hashes: slot.hashes, candidates, overflowed: count > MAX_FOUND }))
-    }
+    }}
 
     pub fn flush(&mut self) -> Result<Vec<GpuBatch>, String> {
         let mut out = Vec::with_capacity(SLOTS);
@@ -402,12 +402,12 @@ impl GpuMiner {
         cmd: vk::CommandBuffer,
         from: (vk::PipelineStageFlags, vk::AccessFlags),
         to: (vk::PipelineStageFlags, vk::AccessFlags),
-    ) {
+    ) { unsafe {
         let b = [vk::MemoryBarrier::default().src_access_mask(from.1).dst_access_mask(to.1)];
         device.cmd_pipeline_barrier(cmd, from.0, to.0, vk::DependencyFlags::empty(), &b, &[], &[]);
-    }
+    }}
 
-    unsafe fn submit_sync(&mut self, record: impl FnOnce(&ash::Device, vk::CommandBuffer, &Self)) -> Result<(), String> {
+    unsafe fn submit_sync(&mut self, record: impl FnOnce(&ash::Device, vk::CommandBuffer, &Self)) -> Result<(), String> { unsafe {
         let _ = self.flush()?;
         let slot_idx = self.next_slot;
         let cmd = self.slots[slot_idx].cmd;
@@ -421,9 +421,9 @@ impl GpuMiner {
         d.queue_submit(self.queue, &submit, fence).map_err(err("vkQueueSubmit"))?;
         d.wait_for_fences(&[fence], true, u64::MAX).map_err(err("GPU stopped responding (try fewer --gpu-lanes)"))?;
         d.reset_fences(&[fence]).map_err(err("vkResetFences"))
-    }
+    }}
 
-    unsafe fn upload_tables_and_clear_tags(&mut self) -> Result<(), String> {
+    unsafe fn upload_tables_and_clear_tags(&mut self) -> Result<(), String> { unsafe {
         let t = aes_tables();
         std::ptr::copy_nonoverlapping(t.as_ptr(), self.staging.ptr, t.len());
         self.submit_sync(|d, cmd, g| {
@@ -431,10 +431,10 @@ impl GpuMiner {
             d.cmd_copy_buffer(cmd, g.staging.handle, g.tables.handle, &region);
             d.cmd_fill_buffer(cmd, g.patch_tag.handle, 0, vk::WHOLE_SIZE, 0);
         })?;
-        self.gen = 1;
+        self.r#gen = 1;
         self.need_transfer_barrier = true;
         Ok(())
-    }
+    }}
 
     pub fn set_job(&mut self, job: &PreparedJob, prefix: &[u8; 7]) -> Result<bool, String> {
         let (midstate, key, v2_3, rejected) = job.parts();
@@ -472,15 +472,15 @@ impl GpuMiner {
         }
     }
 
-    unsafe fn submit_async(&mut self, nonce_base: u64, iters: u32, target: u64, verify: bool) -> Result<Option<GpuBatch>, String> {
+    unsafe fn submit_async(&mut self, nonce_base: u64, iters: u32, target: u64, verify: bool) -> Result<Option<GpuBatch>, String> { unsafe {
         if !self.ready || iters == 0 { return Ok(None); }
         debug_assert!(iters <= MAX_GEN);
         let slot_idx = self.next_slot;
         self.next_slot = (self.next_slot + 1) % SLOTS;
         let completed = self.wait_slot(slot_idx)?;
 
-        let clear_tags = self.gen.saturating_add(iters) > MAX_GEN;
-        let run_gen = if clear_tags { self.gen = 1 + iters; 1 } else { let g = self.gen; self.gen += iters; g };
+        let clear_tags = self.r#gen.saturating_add(iters) > MAX_GEN;
+        let run_gen = if clear_tags { self.r#gen = 1 + iters; 1 } else { let g = self.r#gen; self.r#gen += iters; g };
 
         let mut push = self.push;
         push[12] = nonce_base as u32;
@@ -526,7 +526,7 @@ impl GpuMiner {
         slot.in_flight = true;
         slot.hashes = iters as u64 * self.lanes as u64;
         Ok(completed)
-    }
+    }}
 
     pub fn self_test(&mut self, v2_3: bool, rounds: u32) -> Result<u64, String> {
         let mut template = [0u8; 1487];
@@ -588,7 +588,7 @@ unsafe fn buffer(
     usage: vk::BufferUsageFlags,
     required: vk::MemoryPropertyFlags,
     preferred: vk::MemoryPropertyFlags,
-) -> Result<Buffer, String> {
+) -> Result<Buffer, String> { unsafe {
     let handle = device.create_buffer(&vk::BufferCreateInfo::default().size(size).usage(usage), None).map_err(err("vkCreateBuffer"))?;
     let req = device.get_buffer_memory_requirements(handle);
     let find = |flags| (0..mem.memory_type_count).find(|&i| req.memory_type_bits & (1 << i) != 0 && mem.memory_types[i as usize].property_flags.contains(flags));
@@ -600,7 +600,7 @@ unsafe fn buffer(
         device.map_memory(memory, 0, vk::WHOLE_SIZE, vk::MemoryMapFlags::empty()).map_err(err("vkMapMemory"))?.cast()
     } else { std::ptr::null_mut() };
     Ok(Buffer { handle, memory, size, ptr })
-}
+}}
 
 impl Drop for GpuMiner {
     fn drop(&mut self) {

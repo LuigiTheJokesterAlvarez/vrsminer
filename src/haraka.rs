@@ -320,7 +320,7 @@ pub(crate) mod hw {
     use crate::simd::{Native, Simd};
 
     #[inline(always)]
-    unsafe fn haraka256_core<S: Simd>(input: &[u8; 32]) -> [u8; 32] {
+    unsafe fn haraka256_core<S: Simd>(input: &[u8; 32]) -> [u8; 32] { unsafe {
         let in0 = S::load(&Block128(input[0..16].try_into().unwrap()));
         let in1 = S::load(&Block128(input[16..32].try_into().unwrap()));
         let (mut s0, mut s1) = (in0, in1);
@@ -336,11 +336,11 @@ pub(crate) mod hw {
         S::store(&mut out[0], S::xor(s0, in0));
         S::store(&mut out[1], S::xor(s1, in1));
         core::mem::transmute(out)
-    }
+    }}
 
     /// `rc` must point to at least 40 round keys.
     #[inline(always)]
-    pub(crate) unsafe fn haraka512_core<S: Simd>(input: [S::V; 4], rc: *const Block128) -> [u8; 32] {
+    pub(crate) unsafe fn haraka512_core<S: Simd>(input: [S::V; 4], rc: *const Block128) -> [u8; 32] { unsafe {
         let [mut s0, mut s1, mut s2, mut s3] = input;
         for r in 0..5 {
             let k = rc.add(r * 8);
@@ -374,11 +374,12 @@ pub(crate) mod hw {
         out[16..24].copy_from_slice(&b[2].0[0..8]);
         out[24..32].copy_from_slice(&b[3].0[0..8]);
         out
-    }
+    }}
 
     /// Computes only the top 64 bits (out[24..32]), skipping dead lanes in round 5.
     #[inline(always)]
-    pub(crate) unsafe fn haraka512_core_top64<S: Simd>(input: [S::V; 4], rc: *const Block128) -> u64 {
+    #[allow(dead_code)]
+    pub(crate) unsafe fn haraka512_core_top64<S: Simd>(input: [S::V; 4], rc: *const Block128) -> u64 { unsafe {
         let [mut s0, mut s1, mut s2, mut s3] = input;
         for r in 0..3 {
             let k = rc.add(r * 8);
@@ -422,7 +423,7 @@ pub(crate) mod hw {
         s0 = S::aesenc(s0, S::load(k4.add(4)));
         s2 = S::aesenc(s2, S::load(k4.add(6)));
         S::low(S::xor(S::unpackhi32(s0, s2), input[3]))
-    }
+    }}
     /// 2-lane interleaved top64 Haraka512 (hides 4-cycle aesenc latency, especially in round 5).
     #[inline(always)]
     pub(crate) unsafe fn haraka512_core_top64_2<S: Simd>(
@@ -430,7 +431,7 @@ pub(crate) mod hw {
         rc_a: *const Block128,
         in_b: [S::V; 4],
         rc_b: *const Block128,
-    ) -> [u64; 2] {
+    ) -> [u64; 2] { unsafe {
         let [mut s0a, mut s1a, mut s2a, mut s3a] = in_a;
         let [mut s0b, mut s1b, mut s2b, mut s3b] = in_b;
         for r in 0..3 {
@@ -520,15 +521,15 @@ pub(crate) mod hw {
             S::low(S::xor(S::unpackhi32(s0a, s2a), in_a[3])),
             S::low(S::xor(S::unpackhi32(s0b, s2b), in_b[3])),
         ]
-    }
+    }}
     #[cfg_attr(target_arch = "x86_64", target_feature(enable = "aes"))]
     #[cfg_attr(target_arch = "aarch64", target_feature(enable = "aes"))]
-    pub(super) unsafe fn haraka256(input: &[u8; 32]) -> [u8; 32] {
+    pub(super) unsafe fn haraka256(input: &[u8; 32]) -> [u8; 32] { unsafe {
         haraka256_core::<Native>(input)
-    }
+    }}
 
     #[target_feature(enable = "aes")]
-    pub(super) unsafe fn haraka512_keyed(input: &[Block128; 4], rc: &[Block128]) -> [u8; 32] {
+    pub(super) unsafe fn haraka512_keyed(input: &[Block128; 4], rc: &[Block128]) -> [u8; 32] { unsafe {
         assert!(rc.len() >= 40);
         let v = [
             Native::load(&input[0]),
@@ -537,7 +538,7 @@ pub(crate) mod hw {
             Native::load(&input[3]),
         ];
         haraka512_core::<Native>(v, rc.as_ptr())
-    }
+    }}
 }
 
 #[inline]

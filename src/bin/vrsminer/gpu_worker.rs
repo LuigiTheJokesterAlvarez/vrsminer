@@ -44,7 +44,7 @@ impl Gpu {
         let queued = self.dispatches as u64 * self.miner.lanes() as u64;
         let prev = self.miner.mine_pipelined(nonce, self.dispatches, target_top64)?;
         let done_at = Instant::now();
-        if let (Some(ref b), Some(t0)) = (&prev, self.last_submit) {
+        if let (Some(b), Some(t0)) = (&prev, self.last_submit) {
             self.adapt(b.hashes, done_at.duration_since(t0));
         }
         self.last_submit = Some(done_at);

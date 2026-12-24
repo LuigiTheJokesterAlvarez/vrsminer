@@ -37,54 +37,54 @@ impl Simd for Native {
     type V = core::arch::x86_64::__m128i;
 
     #[inline(always)]
-    unsafe fn load(p: *const Block128) -> Self::V {
+    unsafe fn load(p: *const Block128) -> Self::V { unsafe {
         core::arch::x86_64::_mm_load_si128(p.cast())
-    }
+    }}
     #[inline(always)]
-    unsafe fn store(p: *mut Block128, v: Self::V) {
+    unsafe fn store(p: *mut Block128, v: Self::V) { unsafe {
         core::arch::x86_64::_mm_store_si128(p.cast(), v)
-    }
+    }}
     #[inline(always)]
-    unsafe fn set(lo: u64, hi: u64) -> Self::V {
+    unsafe fn set(lo: u64, hi: u64) -> Self::V { unsafe {
         core::arch::x86_64::_mm_set_epi64x(hi as i64, lo as i64)
-    }
+    }}
     #[inline(always)]
-    unsafe fn low(v: Self::V) -> u64 {
+    unsafe fn low(v: Self::V) -> u64 { unsafe {
         core::arch::x86_64::_mm_cvtsi128_si64(v) as u64
-    }
+    }}
     #[inline(always)]
-    unsafe fn xor(a: Self::V, b: Self::V) -> Self::V {
+    unsafe fn xor(a: Self::V, b: Self::V) -> Self::V { unsafe {
         core::arch::x86_64::_mm_xor_si128(a, b)
-    }
+    }}
     #[inline(always)]
-    unsafe fn clmul_self(v: Self::V) -> Self::V {
+    unsafe fn clmul_self(v: Self::V) -> Self::V { unsafe {
         core::arch::x86_64::_mm_clmulepi64_si128::<0x10>(v, v)
-    }
+    }}
     #[inline(always)]
-    unsafe fn mulhrs(a: Self::V, b: Self::V) -> Self::V {
+    unsafe fn mulhrs(a: Self::V, b: Self::V) -> Self::V { unsafe {
         core::arch::x86_64::_mm_mulhrs_epi16(a, b)
-    }
+    }}
     #[inline(always)]
-    unsafe fn aesenc(s: Self::V, rk: Self::V) -> Self::V {
+    unsafe fn aesenc(s: Self::V, rk: Self::V) -> Self::V { unsafe {
         core::arch::x86_64::_mm_aesenc_si128(s, rk)
-    }
+    }}
     #[inline(always)]
-    unsafe fn unpacklo32(a: Self::V, b: Self::V) -> Self::V {
+    unsafe fn unpacklo32(a: Self::V, b: Self::V) -> Self::V { unsafe {
         core::arch::x86_64::_mm_unpacklo_epi32(a, b)
-    }
+    }}
     #[inline(always)]
-    unsafe fn unpackhi32(a: Self::V, b: Self::V) -> Self::V {
+    unsafe fn unpackhi32(a: Self::V, b: Self::V) -> Self::V { unsafe {
         core::arch::x86_64::_mm_unpackhi_epi32(a, b)
-    }
+    }}
     #[inline(always)]
     #[allow(dead_code)]
-    unsafe fn select(take_a: u64, a: Self::V, b: Self::V) -> Self::V {
+    unsafe fn select(take_a: u64, a: Self::V, b: Self::V) -> Self::V { unsafe {
         use core::arch::x86_64::*;
         let m = _mm_set1_epi64x(0u64.wrapping_sub(take_a) as i64);
         _mm_or_si128(_mm_and_si128(m, a), _mm_andnot_si128(m, b))
-    }
+    }}
     #[inline(always)]
-    unsafe fn rem(n: i64, d: i32) -> u32 {
+    unsafe fn rem(n: i64, d: i32) -> u32 { unsafe {
         // Hand-written to drop the zero / overflow checks and the 32-bit
         // bypass probe the compiler emits: the operands here rule out #DE
         // and almost never fit in 32 bits.
@@ -98,14 +98,14 @@ impl Simd for Native {
             options(pure, nomem, nostack),
         );
         r as u32
-    }
+    }}
     #[inline(always)]
-    unsafe fn reduce64(a: Self::V, table: &Block128) -> u64 {
+    unsafe fn reduce64(a: Self::V, table: &Block128) -> u64 { unsafe {
         use core::arch::x86_64::*;
         let q2 = _mm_clmulepi64_si128::<0x01>(a, _mm_cvtsi64_si128(0x1b));
         let q3 = _mm_shuffle_epi8(Self::load(table), _mm_srli_si128::<8>(q2));
         Self::low(_mm_xor_si128(q3, _mm_xor_si128(q2, a)))
-    }
+    }}
 }
 
 #[cfg(target_arch = "aarch64")]

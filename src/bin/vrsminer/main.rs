@@ -633,8 +633,6 @@ fn run_pool(cfg: &Config, pool_url: &str) {
     }
 
     let started_at = Instant::now();
-    let mut last_hashes = 0u64;
-    let mut last_report = started_at;
 
     let _raw_guard = RawModeGuard::enable_if_tty();
     let eol = if _raw_guard.active { "\r\n" } else { "\n" };
