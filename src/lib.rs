@@ -284,4 +284,9 @@ mod tests {
         );
         println!("haraka256, haraka512, and VerusHash2 ALL PASSED!");
     }
+
+    #[test]
+    fn hardware_backend_is_active() {
+        assert!(crate::simd::available());
+    }
 }
